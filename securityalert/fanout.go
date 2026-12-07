@@ -21,10 +21,14 @@ import (
 // In allowlist mode the fan-out set is the allowlisted repositories of the
 // organization, in allowlist order. In allowlist-free mode
 // (EnumerateOrgRepositories) it is the distinct organization-owned
-// repositories of the org window, in deterministic sorted order, so the
-// reported skipped set is a stable resume point: cross-claim continuation
-// stays host-owned (see README "Deferred to the host"), and the host can
-// page further by raising the bound or shard from the sorted skipped set.
+// repositories of the org window, in deterministic sorted order. A
+// truncated discovery window is never a census — repositories past
+// max_pages are never discovered, read, or counted as skipped — so the
+// collection stays partial with an org-window reason. Repositories past
+// the fan-out bound keep their org-window facts, which carry the cap
+// reason alongside their repository identity, so the host — which owns
+// cross-claim continuation — can raise the bound or shard from the sorted
+// skipped set the facts report.
 //
 // Single-claim split: the in-tree census additionally persists a cross-claim
 // cursor so the next claim resumes behind a failed repository. The extracted
@@ -43,6 +47,11 @@ func (s *ClaimedSource) fanOutOrganization(
 		coverage:           orgCoverage,
 		repositoryCoverage: make(map[string]repositoryAlertCollectionCoverage, len(repositories)),
 		fanoutOutcomes:     make(map[string]string, len(repositories)),
+		// Allowlist mode names its whole universe up front, so reading
+		// it completely justifies complete. Allowlist-free discovery
+		// from a truncated window cannot name the repositories it never
+		// saw, so the collection stays partial below.
+		orgWindowTruncated: target.config.EnumerateOrgRepositories && org.Truncated,
 	}
 	if len(repositories) == 0 {
 		// A fan-out set with no repository of the organization yields the
@@ -93,6 +102,9 @@ func (s *ClaimedSource) fanOutOrganization(
 		collection.repositoryCoverage[repository] = coverage
 		collection.fanoutOutcomes[repository] = outcome
 		s.recordFanoutOutcome(target.config, outcome)
+	}
+	if collection.orgWindowTruncated {
+		collection.truncated = true
 	}
 	for _, outcome := range collection.fanoutOutcomes {
 		if outcome != fanoutOutcomeComplete {

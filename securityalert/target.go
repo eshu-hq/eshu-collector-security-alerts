@@ -414,6 +414,12 @@ func (c alertCollection) incompleteReasonSet() []string {
 			}
 		}
 	}
+	if c.truncated && c.orgWindowTruncated {
+		if _, ok := seen[orgWindowTruncatedReason]; !ok {
+			seen[orgWindowTruncatedReason] = struct{}{}
+			out = append(out, orgWindowTruncatedReason)
+		}
+	}
 	for repository, outcome := range c.fanoutOutcomes {
 		_ = repository
 		if reason := fanoutOutcomeReason(outcome); reason != "" {

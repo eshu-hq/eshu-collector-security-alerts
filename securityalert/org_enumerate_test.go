@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,10 +164,15 @@ func TestEnumerateOrgFanoutReadsDiscoveredRepositories(t *testing.T) {
 	if len(stub.repoCalls) != 2 {
 		t.Errorf("per-repository reads = %v, want one read per discovered repository", stub.repoCalls)
 	}
-	// The truncated org window heals: every discovered repository read
-	// complete, so the merged collection is complete, not partial.
-	if result.State != collector.ResultComplete {
-		t.Errorf("State = %q, want complete when every fan-out read completes", result.State)
+	// A truncated org window never heals: repositories whose only alerts
+	// fall past max_pages are never discovered, so the discovered set is
+	// not a census and the claim stays partial with a warning even when
+	// every discovered repository reads complete.
+	if result.State != collector.ResultPartial {
+		t.Errorf("State = %q, want partial when the org discovery window was truncated", result.State)
+	}
+	if len(result.Statuses) != 1 || !result.Statuses[0].Partial || result.Statuses[0].WarningCount == 0 {
+		t.Errorf("Statuses = %+v, want one partial warning with a nonzero warning count", result.Statuses)
 	}
 	if len(result.Facts) != 2 {
 		t.Errorf("len(Facts) = %d, want 2 merged per-repository facts", len(result.Facts))
@@ -287,6 +293,14 @@ func TestEnumerateOrgFanoutCapSkipsPastCapWithWarning(t *testing.T) {
 	if len(result.Facts) == 0 {
 		t.Error("len(Facts) = 0, want window facts retained for skipped repositories")
 	}
+	// The skipped set is host-visible on facts: each skipped repository's
+	// retained window facts carry the cap reason alongside their
+	// repository identity, so the host can resume or shard from facts.
+	assertFactReasons(t, result.Facts, 2, []string{"org_repository_fanout_cap_reached"})
+	assertFactReasons(t, result.Facts, 3, []string{"org_repository_fanout_cap_reached"})
+	// The repository read complete keeps complete coverage: no incomplete
+	// reasons ride its facts.
+	assertFactReasons(t, result.Facts, 1, nil)
 	if _, err := validatorForTest().ValidateResult(result); err != nil {
 		t.Fatalf("ValidateResult(partial) error = %v, want nil", err)
 	}
@@ -367,6 +381,97 @@ func TestEnumeratingClientAdmitsDiscoveredRepositories(t *testing.T) {
 	}
 	if _, err := client.ListRepositoryAlertsPages(ctx, "example-org/repo-never-seen", 1); err == nil {
 		t.Error("ListRepositoryAlertsPages(undiscovered) = nil, want the not-allowlisted refusal")
+	}
+}
+
+// assertFactReasons pins the incomplete reasons on the fact carrying one
+// provider alert number. A nil want asserts the fact carries no incomplete
+// reasons at all.
+func assertFactReasons(t *testing.T, facts []collector.Fact, number int, want []string) {
+	t.Helper()
+	for _, fact := range facts {
+		raw, ok := fact.Payload["provider_alert_number"]
+		if !ok {
+			continue
+		}
+		var got int
+		switch n := raw.(type) {
+		case int64:
+			got = int(n)
+		case int:
+			got = n
+		case float64:
+			got = int(n)
+		default:
+			continue
+		}
+		if got != number {
+			continue
+		}
+		reasons, _ := fact.Payload["collection_incomplete_reasons"].([]string)
+		if len(want) == 0 {
+			if len(reasons) != 0 {
+				t.Errorf("alert %d reasons = %v, want none (complete read keeps complete coverage)", number, reasons)
+			}
+			return
+		}
+		for _, reason := range want {
+			if !slices.Contains(reasons, reason) {
+				t.Errorf("alert %d reasons = %v, want it to contain %q", number, reasons, reason)
+			}
+		}
+		return
+	}
+	t.Errorf("alert %d not found in %d facts, want its reasons %v", number, len(facts), want)
+}
+
+// TestEnumerateOrgTruncatedWindowReportsWindowReason pins the collection
+// warning for a truncated discovery window: with every discovered
+// repository read complete, the claim is still partial and the warning
+// count covers both the org-window page limit and the census gap it
+// leaves (undiscovered repositories), not just read outcomes.
+func TestEnumerateOrgTruncatedWindowReportsWindowReason(t *testing.T) {
+	t.Parallel()
+
+	org := GitHubDependabotAlertResult{
+		Alerts: []GitHubDependabotAlert{
+			enumerateFixtureAlert("example-org/repo-a", 1),
+		},
+		PagesFetched: 1,
+		Truncated:    true,
+		ObservedAt:   time.Date(2026, 5, 16, 11, 0, 0, 0, time.UTC),
+	}
+	stub := &orgEnumerateStubClient{
+		org: org,
+		repos: map[string]GitHubDependabotAlertResult{
+			"example-org/repo-a": {Alerts: []GitHubDependabotAlert{enumerateFixtureAlert("example-org/repo-a", 1)}},
+		},
+	}
+	source, err := NewClaimedSource(SourceConfig{
+		CollectorInstanceID: "security-alert-primary",
+		Targets:             []TargetConfig{enumerateOrgTarget()},
+		ClientFactory: func(TargetConfig) (RepositoryAlertClient, error) {
+			return stub, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClaimedSource() error = %v, want nil", err)
+	}
+	result, err := source.Collect(context.Background(), collectOrgTestClaim())
+	if err != nil {
+		t.Fatalf("Collect() error = %v, want nil", err)
+	}
+	if result.State != collector.ResultPartial {
+		t.Errorf("State = %q, want partial when the org discovery window was truncated", result.State)
+	}
+	// Two distinct reasons: provider_open_alert_page_limit_reached for the
+	// truncated org read itself, and the org-window census-gap reason for
+	// the repositories the truncated window could never discover.
+	if len(result.Statuses) != 1 || result.Statuses[0].WarningCount != 2 {
+		t.Errorf("Statuses = %+v, want one warning status with WarningCount 2 (page limit + census gap)", result.Statuses)
+	}
+	if _, err := validatorForTest().ValidateResult(result); err != nil {
+		t.Fatalf("ValidateResult(partial) error = %v, want nil", err)
 	}
 }
 

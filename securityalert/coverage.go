@@ -30,6 +30,12 @@ const (
 	collectionOpenPageLimitReachedReason = "provider_open_alert_page_limit_reached"
 )
 
+// orgWindowTruncatedReason marks an allowlist-free org collection whose
+// discovery window hit max_pages: repositories beyond the window were
+// never discovered, read, or counted as skipped, so the discovered set is
+// not a census even when every discovered repository reads complete.
+const orgWindowTruncatedReason = "org_window_truncated"
+
 // repositoryAlertCollectionCoverage is the provider-read coverage stamped
 // onto every fact of one repository. extraReasons carries org fan-out
 // reasons on top of the page-limit reason; it is set only on truncated
@@ -49,6 +55,11 @@ type alertCollection struct {
 	coverage           repositoryAlertCollectionCoverage
 	repositoryCoverage map[string]repositoryAlertCollectionCoverage
 	fanoutOutcomes     map[string]string
+	// orgWindowTruncated records that an allowlist-free org fan-out
+	// discovered its repository set from an org window that hit
+	// max_pages. The discovered set is then not a census, so the
+	// collection stays partial with a warning.
+	orgWindowTruncated bool
 }
 
 // singleReadCollection wraps one bounded provider read without fan-out.
@@ -118,7 +129,9 @@ func (c repositoryAlertCollectionCoverage) incompleteReasons() []string {
 	if !c.truncated {
 		return nil
 	}
-	return []string{collectionOpenPageLimitReachedReason}
+	reasons := []string{collectionOpenPageLimitReachedReason}
+	reasons = append(reasons, c.extraReasons...)
+	return reasons
 }
 
 // securityAlertFreshnessInput is the provider truth a freshness digest covers.
