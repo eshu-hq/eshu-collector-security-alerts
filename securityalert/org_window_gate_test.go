@@ -5,6 +5,7 @@ package securityalert
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -82,8 +83,92 @@ func TestAllowlistOrgTruncatedWindowStaysComplete(t *testing.T) {
 	if len(result.Facts) != 2 {
 		t.Errorf("len(Facts) = %d, want 2 (one per allowlisted repository)", len(result.Facts))
 	}
+	// The allowlist universe reads complete, so its facts carry no
+	// incomplete reasons at all — in particular no org_window_truncated.
+	// This fails if the gate stamps the window reason on allowlist facts.
+	assertFactReasons(t, result.Facts, 1, nil)
+	assertFactReasons(t, result.Facts, 2, nil)
 	if _, err := validatorForTest().ValidateResult(result); err != nil {
 		t.Fatalf("ValidateResult() error = %v, want nil", err)
+	}
+}
+
+// truncatedRepositoryStubClient serves one truncated per-repository read:
+// the page-limit reason applies, but no org-window reason ever does,
+// because a repository scope has no discovery window.
+type truncatedRepositoryStubClient struct {
+	alerts []GitHubDependabotAlert
+}
+
+func (s truncatedRepositoryStubClient) ListRepositoryAlertsPages(
+	_ context.Context,
+	_ string,
+	_ int,
+) (GitHubDependabotAlertResult, error) {
+	return GitHubDependabotAlertResult{
+		Alerts:       s.alerts,
+		PagesFetched: 1,
+		Truncated:    true,
+		ObservedAt:   time.Date(2026, 5, 16, 11, 0, 0, 0, time.UTC),
+	}, nil
+}
+
+func (s truncatedRepositoryStubClient) ListOrganizationAlertsPages(
+	_ context.Context,
+	_ string,
+	_ int,
+) (GitHubDependabotAlertResult, error) {
+	return GitHubDependabotAlertResult{}, GitHubDependabotError{Message: "not implemented"}
+}
+
+// TestRepositoryTruncatedReadCarriesNoWindowReason pins the other side of
+// the allowlist fact-annotation claim: a truncated repository-scope read
+// reports the page-limit reason on its facts, never org_window_truncated,
+// because nothing was discovered through a window.
+func TestRepositoryTruncatedReadCarriesNoWindowReason(t *testing.T) {
+	t.Parallel()
+
+	source, err := NewClaimedSource(SourceConfig{
+		CollectorInstanceID: "security-alert-primary",
+		Targets: []TargetConfig{{
+			Provider:            ProviderGitHubDependabot,
+			Scope:               TargetScopeRepository,
+			ScopeID:             "security-alert:github:example-org/example-repo",
+			Repository:          "example-org/example-repo",
+			Token:               "token-value",
+			AllowedRepositories: []string{"example-org/example-repo"},
+			MaxPages:            1,
+		}},
+		ClientFactory: func(TargetConfig) (RepositoryAlertClient, error) {
+			return truncatedRepositoryStubClient{
+				alerts: []GitHubDependabotAlert{enumerateFixtureAlert("example-org/example-repo", 3)},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClaimedSource() error = %v, want nil for repository scope", err)
+	}
+	result, err := source.Collect(context.Background(), collectTestClaim())
+	if err != nil {
+		t.Fatalf("Collect() error = %v, want nil", err)
+	}
+	if result.State != collector.ResultPartial {
+		t.Errorf("State = %q, want partial when the repository read was truncated", result.State)
+	}
+	if len(result.Statuses) != 1 || result.Statuses[0].WarningCount != 1 {
+		t.Errorf("Statuses = %+v, want one warning status with WarningCount 1 (page limit only)", result.Statuses)
+	}
+	// The truncated read keeps its page-limit reason, and the org-window
+	// reason — which only a truncated allowlist-free discovery window can
+	// set — stays absent from the same facts.
+	assertFactReasons(t, result.Facts, 3, []string{collectionOpenPageLimitReachedReason})
+	for _, fact := range result.Facts {
+		if reasons, _ := fact.Payload["collection_incomplete_reasons"].([]string); slices.Contains(reasons, orgWindowTruncatedReason) {
+			t.Errorf("fact reasons = %v, want no %q on a repository-scope read", reasons, orgWindowTruncatedReason)
+		}
+	}
+	if _, err := validatorForTest().ValidateResult(result); err != nil {
+		t.Fatalf("ValidateResult(partial) error = %v, want nil", err)
 	}
 }
 

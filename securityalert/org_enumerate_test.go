@@ -445,3 +445,27 @@ func TestEnumerateOrgFreshnessCoversDiscoveredSet(t *testing.T) {
 		t.Error("freshness hint unchanged after the discovered set grew, want a new generation digest")
 	}
 }
+
+// TestEnumerateOrgFreshnessCoversWindowAnnotation proves the generation
+// digest commits the org-window annotation flag, so a complete read that
+// starts carrying org_window_truncated on its facts commits a new
+// generation instead of being skipped as unchanged on a stable feed.
+func TestEnumerateOrgFreshnessCoversWindowAnnotation(t *testing.T) {
+	t.Parallel()
+
+	base := alertCollection{
+		alerts:       []GitHubDependabotAlert{enumerateFixtureAlert("example-org/repo-a", 1)},
+		pagesFetched: 1,
+		truncated:    true,
+		coverage:     repositoryAlertCollectionCoverage{pagesFetched: 1, truncated: true},
+		fanoutOutcomes: map[string]string{
+			"example-org/repo-a": fanoutOutcomeComplete,
+		},
+	}
+	plain := securityAlertFreshnessInputFor(enumerateOrgTarget(), base)
+	windowed := base
+	windowed.orgWindowTruncated = true
+	if securityAlertFreshnessHint(plain) == securityAlertFreshnessHint(securityAlertFreshnessInputFor(enumerateOrgTarget(), windowed)) {
+		t.Error("freshness hint unchanged after the collection started carrying the org-window annotation, want a new generation digest")
+	}
+}

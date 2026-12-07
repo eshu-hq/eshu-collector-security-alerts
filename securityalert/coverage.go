@@ -150,6 +150,12 @@ type securityAlertFreshnessInput struct {
 	truncated      bool
 	fanoutOutcomes map[string]string
 	targetSetHash  string
+	// orgWindowTruncated records that the facts carry the
+	// org-window annotation. The collection was already truncated
+	// before the annotation existed, so without this input a stable
+	// feed's digest is identical before and after the annotation and
+	// the host skips the generation that would store the new payload.
+	orgWindowTruncated bool
 }
 
 type securityAlertFreshnessSnapshot struct {
@@ -206,6 +212,12 @@ func securityAlertFreshnessHint(input securityAlertFreshnessInput) string {
 	}
 	if len(input.fanoutOutcomes) > 0 {
 		digest["org_fanout"] = input.fanoutOutcomes
+	}
+	// Only annotated collections hash differently, so unaffected feeds
+	// keep their digest and skip as unchanged while an annotated feed
+	// commits one generation carrying the new fact payload.
+	if input.orgWindowTruncated {
+		digest["org_window_truncated"] = true
 	}
 	if input.targetSetHash != "" {
 		digest["target_set"] = input.targetSetHash
