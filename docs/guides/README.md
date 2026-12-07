@@ -22,7 +22,7 @@ This collector emits no metrics and declares no metric prefix in its manifest. A
 
 ## Troubleshoot a failing feed
 
-If a feed never produces facts, check the scope pairing first: the one target's `scope_id` must equal `host.scope.id`, or every claim fails as `invalid_config.target_scope_mismatch` before any GitHub contact. If big organization feeds keep coming back `partial`, you're hitting `repository_alert_limit`, `max_pages`, or the 100 follow-up cap, so raise `process.stdout_limit_bytes` alongside your limits as the example config does. If a static token starts failing terminally, rotate it. A `host_minted` token is fresh each claim, so that flavour of failure stays retryable instead.
+If a feed never produces facts, check the scope pairing first: the one target's `scope_id` must equal `host.scope.id`, or every claim fails as `invalid_config.target_scope_mismatch` before any GitHub contact. If big organization feeds keep coming back `partial`, you're hitting `repository_alert_limit`, `max_pages`, or the follow-up cap (`max_fanout_repositories`, default 100), so raise `process.stdout_limit_bytes` alongside your limits as the example config does. If a static token starts failing terminally, rotate it. A `host_minted` token is fresh each claim, so that flavour of failure stays retryable instead.
 
 ## Release a new version
 

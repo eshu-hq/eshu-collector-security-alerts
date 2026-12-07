@@ -57,6 +57,24 @@ config:
       repository_alert_limit: 25
       max_pages: 2
       # source_uri: https://api.github.com/repos/example-org/example-repo/dependabot/alerts
+  # Organization-wide collection without a static allowlist: replace the
+  # target above with this shape (one activation still serves one feed, so
+  # host.scope.id must equal this target's scope_id). The fan-out set is
+  # discovered from the org alert window; only example-org repositories
+  # are admitted, and a non-empty allowed_repositories still filters
+  # further. max_fanout_repositories raises the per-claim follow-up bound
+  # past the default 100 (satellite limit 1000); omitted means 100.
+  # targets:
+  #   - provider: github_dependabot
+  #     scope: org
+  #     scope_id: security-alert:github:example-org
+  #     organization: example-org
+  #     token_env: GITHUB_TOKEN
+  #     enumerate_organization_repositories: true
+  #     max_fanout_repositories: 250
+  #     api_base_url: https://api.github.com
+  #     repository_alert_limit: 25
+  #     max_pages: 2
   # limits carries the shared host-level limits stanza the activation always
   # includes. Authorization is host-enforced at emission; the activation
   # carries no authorization material.

@@ -23,12 +23,18 @@ const (
 	retirementMarker = "#retire"
 )
 
-// maxOrganizationFanoutRepositories caps the bounded per-repository reads
-// one org claim may issue after a truncated org read. With the org read
-// itself, one claim sends at most max_pages x (1 + cap) provider page
-// requests. Repositories past the cap keep their org-window facts with the
-// cap-reached coverage reason.
+// maxOrganizationFanoutRepositories is the default bound on the
+// per-repository follow-up reads one org claim issues after a truncated
+// org read. With the org read itself, one claim sends at most max_pages x
+// (1 + cap) provider page requests. Repositories past the cap keep their
+// org-window facts with the cap-reached coverage reason. Operators may raise
+// the bound per target up to maxFanoutRepositoriesLimit.
 const maxOrganizationFanoutRepositories = 100
+
+// maxFanoutRepositoriesLimit is the largest per-target fan-out bound
+// validation accepts. Anything larger fails closed at construction instead
+// of issuing unbounded provider reads against one claim deadline.
+const maxFanoutRepositoriesLimit = 1000
 
 // Fanout outcome vocabulary. A repository's own read outcome is stamped on
 // the host-visible metrics seam; incomplete reasons ride the fact payload.
@@ -59,7 +65,11 @@ type SourceConfig struct {
 // TargetConfig describes one provider security-alert target. A repository
 // target (Scope=="repository", the default) polls a single allowlisted
 // repository. An organization target (Scope=="org") polls one organization
-// and fans the result out into per-repository facts.
+// and fans the result out into per-repository facts. An organization target
+// with EnumerateOrgRepositories opts into allowlist-free mode: the fan-out
+// set is discovered from the organization alert window instead of a static
+// allowlist, so a whole organization is collected without hand-listing
+// every repository.
 //
 // AuthMode selects the credential shape: AuthModeTokenEnv (the default) uses
 // the static Token resolved once at startup, AuthModeHostMinted uses the
@@ -84,6 +94,20 @@ type TargetConfig struct {
 	RepositoryAlertLimit    int
 	MaxPages                int
 	SourceURI               string
+	// EnumerateOrgRepositories selects allowlist-free organization
+	// collection: the fan-out repository set is discovered from the
+	// organization alert window (restricted to the target organization,
+	// further restricted by AllowedRepositories when non-empty) instead of
+	// requiring a static allowlist. Repository scope ignores it.
+	EnumerateOrgRepositories bool
+	// MaxFanoutRepositories bounds the per-repository follow-up reads one
+	// org claim issues after a truncated org read. Zero selects the
+	// default; values above maxFanoutRepositoriesLimit fail closed at
+	// construction. Repositories past the bound keep their org-window
+	// facts with the cap-reached coverage reason, in deterministic sorted
+	// order, so the host (which owns continuation) can resume or shard
+	// from the reported skipped set.
+	MaxFanoutRepositories int
 }
 
 // IsOrganizationScope reports whether the target polls the organization-wide
@@ -92,10 +116,27 @@ func (t TargetConfig) IsOrganizationScope() bool {
 	return t.Scope == TargetScopeOrganization
 }
 
-// RepositoryAllowed reports whether the normalized repository full name is
-// explicitly allowlisted for this target.
+// RepositoryAllowed reports whether the normalized repository full name
+// may be collected for this target. Allowlist mode requires an explicit
+// listing. Allowlist-free org mode (EnumerateOrgRepositories) admits any
+// repository owned by the target organization, further restricted by the
+// allowlist when one is configured; anything else (a blank or malformed
+// name, another owner's repository) stays refused.
 func (t TargetConfig) RepositoryAllowed(fullName string) bool {
-	return repositoryAllowed(fullName, t.AllowedRepositories)
+	normalized := normalizeRepositoryFullName(fullName)
+	if normalized == "" {
+		return false
+	}
+	if t.IsOrganizationScope() && t.EnumerateOrgRepositories {
+		owner, _, _ := strings.Cut(normalized, "/")
+		if owner != t.Organization {
+			return false
+		}
+		if len(t.AllowedRepositories) == 0 {
+			return true
+		}
+	}
+	return repositoryAllowed(normalized, t.AllowedRepositories)
 }
 
 // ClientFactory builds provider clients for validated targets.
@@ -309,92 +350,6 @@ func (s *ClaimedSource) fetchTarget(
 	return result, nil
 }
 
-// fanOutOrganization issues one bounded per-repository read, in allowlist
-// order from the top, for each allowlisted repository of the target
-// organization, up to maxOrganizationFanoutRepositories. Reads run
-// sequentially on purpose: they share one credential and one provider
-// rate-limit budget. A not_found read, or a 403 the provider marked as
-// Dependabot alerts disabled, is reported and the fan-out continues; the
-// first read that fails any other way stops it instead of spending more of
-// the budget. Only a cancelled claim context fails the whole claim.
-//
-// Single-claim split: the in-tree census additionally persists a cross-claim
-// cursor so the next claim resumes behind a failed repository. The extracted
-// producer owns no database handles, so every claim starts at the top and
-// the host owns continuation (see README "Deferred to the host").
-func (s *ClaimedSource) fanOutOrganization(
-	ctx context.Context,
-	target targetRuntime,
-	org GitHubDependabotAlertResult,
-) (alertCollection, error) {
-	repositories := organizationFanoutRepositories(target.config)
-	orgCoverage := repositoryAlertCollectionCoverageFromResult(org)
-	collection := alertCollection{
-		observedAt:         org.ObservedAt,
-		pagesFetched:       orgCoverage.pagesFetched,
-		coverage:           orgCoverage,
-		repositoryCoverage: make(map[string]repositoryAlertCollectionCoverage, len(repositories)),
-		fanoutOutcomes:     make(map[string]string, len(repositories)),
-	}
-	if len(repositories) == 0 {
-		// An allowlist with no repository of the organization yields the
-		// truncated single read, its digest, and the org-window page-limit
-		// coverage instead of a complete-looking claim.
-		return singleReadCollection(org), nil
-	}
-	reads := make(map[string]GitHubDependabotAlertResult, len(repositories))
-	// stopOutcome is set by the first read failure that is neither not_found
-	// nor an alerts-disabled 403: it is the outcome every later repository
-	// records instead of being read.
-	stopOutcome := ""
-	for i, repository := range repositories {
-		var outcome string
-		var coverage repositoryAlertCollectionCoverage
-		switch {
-		case i >= maxOrganizationFanoutRepositories:
-			outcome = fanoutOutcomeSkippedCap
-		case stopOutcome != "":
-			outcome = stopOutcome
-		default:
-			result, err := target.client.ListRepositoryAlertsPages(ctx, repository, target.config.MaxPages)
-			switch {
-			case err != nil && ctx.Err() != nil:
-				// A cancelled claim fails the whole claim: returning the
-				// provider error lets Collect classify it for host
-				// disposition instead of reporting a partial success
-				// with zero facts on a claim that did not run.
-				return alertCollection{}, err
-			case err != nil:
-				outcome, stopOutcome = fanoutFailureOutcome(err)
-			default:
-				reads[repository] = result
-				coverage = repositoryAlertCollectionCoverageFromResult(result)
-				collection.pagesFetched += coverage.pagesFetched
-				outcome = fanoutOutcomeComplete
-				if result.Truncated {
-					outcome = fanoutOutcomeTruncated
-					s.recordTruncatedRead(target.config, dependabotRepositoryAlertsOperation)
-				}
-			}
-		}
-		if reason := fanoutOutcomeReason(outcome); reason != "" {
-			coverage = orgCoverage
-			coverage.extraReasons = []string{reason}
-		}
-		collection.repositoryCoverage[repository] = coverage
-		collection.fanoutOutcomes[repository] = outcome
-		s.recordFanoutOutcome(target.config, outcome)
-	}
-	for _, outcome := range collection.fanoutOutcomes {
-		if outcome != fanoutOutcomeComplete {
-			collection.truncated = true
-			break
-		}
-	}
-	collection.alerts = mergeFanoutAlerts(target.config, repositories, reads, collection.fanoutOutcomes, org.Alerts)
-	return collection, nil
-}
-
 // envelopes assembles one SDK fact per alert of the merged collection.
 // ctx.ScopeID is always the target's committed generation scope; for org
 // targets ctx.RepositoryID carries the per-repo scope so payload
@@ -422,8 +377,9 @@ func (s *ClaimedSource) envelopes(
 			if repoScopeID == "" {
 				continue
 			}
-			// Honor the operator-declared allowlist: only fan out alerts for
-			// explicitly allowed repositories.
+			// Honor the collection boundary: allowlist mode admits only
+			// explicitly allowed repositories, while allowlist-free org
+			// mode admits any repository owned by the target organization.
 			if !target.RepositoryAllowed(organizationAlertFullName(alert)) {
 				continue
 			}
