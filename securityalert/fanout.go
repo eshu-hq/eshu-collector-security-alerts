@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2025-2026 eshu-hq
+
+package securityalert
+
+import (
+	"context"
+	"sort"
+	"strings"
+)
+
+// fanOutOrganization issues one bounded per-repository read, in fan-out
+// order from the top, for each repository of the target organization, up to
+// the target's effective fan-out bound. Reads run sequentially on purpose:
+// they share one credential and one provider rate-limit budget. A not_found
+// read, or a 403 the provider marked as Dependabot alerts disabled, is
+// reported and the fan-out continues; the first read that fails any other
+// way stops it instead of spending more of the budget. Only a cancelled
+// claim context fails the whole claim.
+//
+// In allowlist mode the fan-out set is the allowlisted repositories of the
+// organization, in allowlist order. In allowlist-free mode
+// (EnumerateOrgRepositories) it is the distinct organization-owned
+// repositories of the org window, in deterministic sorted order, so the
+// reported skipped set is a stable resume point: cross-claim continuation
+// stays host-owned (see README "Deferred to the host"), and the host can
+// page further by raising the bound or shard from the sorted skipped set.
+//
+// Single-claim split: the in-tree census additionally persists a cross-claim
+// cursor so the next claim resumes behind a failed repository. The extracted
+// producer owns no database handles, so every claim starts at the top and
+// the host owns continuation.
+func (s *ClaimedSource) fanOutOrganization(
+	ctx context.Context,
+	target targetRuntime,
+	org GitHubDependabotAlertResult,
+) (alertCollection, error) {
+	repositories := fanoutRepositories(target.config, org.Alerts)
+	orgCoverage := repositoryAlertCollectionCoverageFromResult(org)
+	collection := alertCollection{
+		observedAt:         org.ObservedAt,
+		pagesFetched:       orgCoverage.pagesFetched,
+		coverage:           orgCoverage,
+		repositoryCoverage: make(map[string]repositoryAlertCollectionCoverage, len(repositories)),
+		fanoutOutcomes:     make(map[string]string, len(repositories)),
+	}
+	if len(repositories) == 0 {
+		// A fan-out set with no repository of the organization yields the
+		// truncated single read, its digest, and the org-window page-limit
+		// coverage instead of a complete-looking claim.
+		return singleReadCollection(org), nil
+	}
+	bound := effectiveMaxFanoutRepositories(target.config)
+	reads := make(map[string]GitHubDependabotAlertResult, len(repositories))
+	// stopOutcome is set by the first read failure that is neither not_found
+	// nor an alerts-disabled 403: it is the outcome every later repository
+	// records instead of being read.
+	stopOutcome := ""
+	for i, repository := range repositories {
+		var outcome string
+		var coverage repositoryAlertCollectionCoverage
+		switch {
+		case i >= bound:
+			outcome = fanoutOutcomeSkippedCap
+		case stopOutcome != "":
+			outcome = stopOutcome
+		default:
+			result, err := target.client.ListRepositoryAlertsPages(ctx, repository, target.config.MaxPages)
+			switch {
+			case err != nil && ctx.Err() != nil:
+				// A cancelled claim fails the whole claim: returning the
+				// provider error lets Collect classify it for host
+				// disposition instead of reporting a partial success
+				// with zero facts on a claim that did not run.
+				return alertCollection{}, err
+			case err != nil:
+				outcome, stopOutcome = fanoutFailureOutcome(err)
+			default:
+				reads[repository] = result
+				coverage = repositoryAlertCollectionCoverageFromResult(result)
+				collection.pagesFetched += coverage.pagesFetched
+				outcome = fanoutOutcomeComplete
+				if result.Truncated {
+					outcome = fanoutOutcomeTruncated
+					s.recordTruncatedRead(target.config, dependabotRepositoryAlertsOperation)
+				}
+			}
+		}
+		if reason := fanoutOutcomeReason(outcome); reason != "" {
+			coverage = orgCoverage
+			coverage.extraReasons = []string{reason}
+		}
+		collection.repositoryCoverage[repository] = coverage
+		collection.fanoutOutcomes[repository] = outcome
+		s.recordFanoutOutcome(target.config, outcome)
+	}
+	for _, outcome := range collection.fanoutOutcomes {
+		if outcome != fanoutOutcomeComplete {
+			collection.truncated = true
+			break
+		}
+	}
+	collection.alerts = mergeFanoutAlerts(target.config, repositories, reads, collection.fanoutOutcomes, org.Alerts)
+	return collection, nil
+}
+
+// effectiveMaxFanoutRepositories returns the per-claim fan-out bound for
+// one target: the configured MaxFanoutRepositories, or the default when
+// unset. Validation rejects out-of-range values at construction, so a
+// non-positive value here can only come from a zero value, never from a
+// bypassed check.
+func effectiveMaxFanoutRepositories(target TargetConfig) int {
+	if target.MaxFanoutRepositories <= 0 {
+		return maxOrganizationFanoutRepositories
+	}
+	return target.MaxFanoutRepositories
+}
+
+// fanoutRepositories returns the ordered fan-out repository set for one org
+// claim. Allowlist mode keeps allowlist order; allowlist-free mode derives
+// the distinct organization-owned repositories of the org window in
+// deterministic sorted order.
+func fanoutRepositories(target TargetConfig, orgAlerts []GitHubDependabotAlert) []string {
+	if !target.IsOrganizationScope() || !target.EnumerateOrgRepositories {
+		return organizationFanoutRepositories(target)
+	}
+	seen := make(map[string]struct{}, len(orgAlerts))
+	var repositories []string
+	for _, alert := range orgAlerts {
+		repository := normalizeOrganizationAlertRepositoryFullName(alert)
+		if repository == "" || !target.RepositoryAllowed(repository) {
+			continue
+		}
+		if _, ok := seen[repository]; ok {
+			continue
+		}
+		seen[repository] = struct{}{}
+		repositories = append(repositories, repository)
+	}
+	sort.Strings(repositories)
+	return repositories
+}
+
+// organizationFanoutRepositories returns the allowlisted repositories owned
+// by the target organization, in allowlist order. An allowlisted repository
+// of another owner can never appear in this org's stream.
+func organizationFanoutRepositories(target TargetConfig) []string {
+	prefix := target.Organization + "/"
+	repositories := make([]string, 0, len(target.AllowedRepositories))
+	for _, repository := range target.AllowedRepositories {
+		if strings.HasPrefix(repository, prefix) {
+			repositories = append(repositories, repository)
+		}
+	}
+	return repositories
+}
+
+// fanoutFailureOutcome maps a failed per-repository read to its outcome and
+// to the outcome later repositories record. Only failures specific to one
+// repository let the fan-out continue: not_found, and a 403 the provider
+// marked as alerts-disabled. A rate limit stops the fan-out as
+// rate_limited. Any other class stops it as stopped, because the next read
+// against the same credential and provider would most likely fail the same
+// way.
+func fanoutFailureOutcome(err error) (outcome string, stop string) {
+	var providerErr GitHubDependabotError
+	if isProviderError(err, &providerErr) {
+		class := providerErr.FailureClass()
+		if class == GitHubDependabotFailureNotFound && providerErr.AlertsDisabled {
+			return fanoutOutcomeAlertsDisabled, ""
+		}
+		switch class {
+		case GitHubDependabotFailureNotFound:
+			return fanoutOutcomeFailed, ""
+		case GitHubDependabotFailureRateLimited:
+			return fanoutOutcomeRateLimited, fanoutOutcomeRateLimited
+		default:
+			return fanoutOutcomeFailed, fanoutOutcomeStopped
+		}
+	}
+	return fanoutOutcomeFailed, fanoutOutcomeStopped
+}
+
+// fanoutOutcomeReason returns the incomplete reason for a repository the
+// fan-out could not read, or "" when the repository's own read applies.
+func fanoutOutcomeReason(outcome string) string {
+	switch outcome {
+	case fanoutOutcomeFailed:
+		return "org_repository_read_failed"
+	case fanoutOutcomeAlertsDisabled:
+		return "org_repository_alerts_disabled"
+	case fanoutOutcomeRateLimited:
+		return "org_repository_read_rate_limited"
+	case fanoutOutcomeSkippedCap:
+		return "org_repository_fanout_cap_reached"
+	case fanoutOutcomeStopped:
+		return "org_repository_fanout_stopped"
+	default:
+		return ""
+	}
+}
+
+// mergeFanoutAlerts merges per-repository reads with the org window. A
+// repository's own read wins: its alerts are emitted first, and org-window
+// alerts for a repository whose own read was complete are dropped because
+// that read is the newer, whole truth for it. Org-window alerts of every
+// other collected repository are kept so a failed, rate-limited, or
+// skipped read never loses facts the org window already held. Duplicates
+// collapse on (repository, alert number), the same identity the stable key
+// uses.
+func mergeFanoutAlerts(
+	target TargetConfig,
+	repositories []string,
+	reads map[string]GitHubDependabotAlertResult,
+	outcomes map[string]string,
+	orgAlerts []GitHubDependabotAlert,
+) []GitHubDependabotAlert {
+	type alertKey struct {
+		repository string
+		number     int
+	}
+	seen := map[alertKey]struct{}{}
+	merged := make([]GitHubDependabotAlert, 0, len(orgAlerts))
+	add := func(repository string, alert GitHubDependabotAlert) {
+		key := alertKey{repository: repository, number: alert.Number}
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		merged = append(merged, alert)
+	}
+	for _, repository := range repositories {
+		read, ok := reads[repository]
+		if !ok {
+			continue
+		}
+		for _, alert := range read.Alerts {
+			// The per-repository endpoint omits the repository object, so
+			// stamp the requested repository: the envelope then derives the
+			// same repository_id, and so the same stable key, as the org path.
+			alert.Repository = fanoutRepositoryObject(repository)
+			add(repository, alert)
+		}
+	}
+	for _, alert := range orgAlerts {
+		repository := normalizeOrganizationAlertRepositoryFullName(alert)
+		if repository == "" || !target.RepositoryAllowed(repository) {
+			continue
+		}
+		if outcomes[repository] == fanoutOutcomeComplete {
+			continue
+		}
+		add(repository, alert)
+	}
+	return merged
+}
+
+// enumeratingClient adapts the production GitHub client to allowlist-free
+// org targets. The production client enforces its construction-time
+// allowlist before any HTTP request; in allowlist-free mode that static set
+// is empty or partial, so the wrapper learns the discovered set from each
+// organization read and admits follow-up per-repository reads for it. A
+// repository never seen in the target organization's window stays refused
+// with the same not-allowlisted failure as a static miss, and window
+// alerts owned by another owner never enter the discovered set.
+type enumeratingClient struct {
+	target     TargetConfig
+	base       GitHubDependabotClientConfig
+	discovered []string
+	known      map[string]struct{}
+}
+
+// newEnumeratingClient wraps the production client config for one
+// allowlist-free org target.
+func newEnumeratingClient(target TargetConfig, base GitHubDependabotClientConfig) *enumeratingClient {
+	return &enumeratingClient{target: target, base: base}
+}
+
+// ListOrganizationAlertsPages serves the org window through the production
+// client and records its organization-owned repositories for the
+// follow-up reads of the same claim.
+func (c *enumeratingClient) ListOrganizationAlertsPages(
+	ctx context.Context,
+	organization string,
+	maxPages int,
+) (GitHubDependabotAlertResult, error) {
+	result, err := NewGitHubDependabotClient(c.base).ListOrganizationAlertsPages(ctx, organization, maxPages)
+	if err != nil {
+		return GitHubDependabotAlertResult{}, err
+	}
+	c.noteDiscovered(result.Alerts)
+	return result, nil
+}
+
+// ListRepositoryAlertsPages serves one per-repository read for a discovered
+// repository. Anything else fails with the production not-allowlisted
+// failure, exactly as a static miss would.
+func (c *enumeratingClient) ListRepositoryAlertsPages(
+	ctx context.Context,
+	repository string,
+	maxPages int,
+) (GitHubDependabotAlertResult, error) {
+	config := c.base
+	config.AllowedRepositories = append(append([]string{}, c.base.AllowedRepositories...), c.discovered...)
+	return NewGitHubDependabotClient(config).ListRepositoryAlertsPages(ctx, repository, maxPages)
+}
+
+// noteDiscovered records the target-organization repositories of one org
+// window. The target predicate keeps cross-owner window alerts out, so a
+// hostile or surprising window entry can never widen the read set.
+func (c *enumeratingClient) noteDiscovered(alerts []GitHubDependabotAlert) {
+	for _, alert := range alerts {
+		repository := normalizeOrganizationAlertRepositoryFullName(alert)
+		if repository == "" || !c.target.RepositoryAllowed(repository) {
+			continue
+		}
+		if c.known == nil {
+			c.known = make(map[string]struct{})
+		}
+		if _, ok := c.known[repository]; ok {
+			continue
+		}
+		c.known[repository] = struct{}{}
+		c.discovered = append(c.discovered, repository)
+	}
+}

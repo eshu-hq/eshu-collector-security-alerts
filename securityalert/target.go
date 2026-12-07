@@ -20,14 +20,22 @@ func defaultClientFactory(target TargetConfig) (RepositoryAlertClient, error) {
 	// fresh per claim, exactly like a github_app mint: an alert-read 401
 	// marks expiry and stays retryable so the next claim mints fresh, unlike
 	// a static PAT 401 which denies terminally until the operator rotates it.
-	return NewGitHubDependabotClient(GitHubDependabotClientConfig{
+	config := GitHubDependabotClientConfig{
 		BaseURL:              target.APIBaseURL,
 		Token:                target.Token,
 		AllowedRepositories:  target.AllowedRepositories,
 		RepositoryAlertLimit: target.RepositoryAlertLimit,
 		AppAuth:              target.AuthMode == AuthModeGitHubApp || target.AuthMode == AuthModeHostMinted,
 		TokenProvider:        target.TokenProvider,
-	}), nil
+	}
+	if target.IsOrganizationScope() && target.EnumerateOrgRepositories {
+		// Allowlist-free org targets carry an empty (or partial) static
+		// set the production client would enforce before any HTTP
+		// request, so the wrapper learns the discovered set from each
+		// org read and admits the follow-up reads for it.
+		return newEnumeratingClient(target, config), nil
+	}
+	return NewGitHubDependabotClient(config), nil
 }
 
 // classifiedProviderFailure maps a source error onto the host claim
@@ -180,7 +188,7 @@ func validateTarget(target TargetConfig) (TargetConfig, error) {
 		if target.Repository != "" {
 			return TargetConfig{}, fmt.Errorf("repository must be empty for org scope")
 		}
-		if len(target.AllowedRepositories) == 0 {
+		if len(target.AllowedRepositories) == 0 && !target.EnumerateOrgRepositories {
 			return TargetConfig{}, fmt.Errorf("allowed_repositories is required for org scope")
 		}
 	default:
@@ -194,6 +202,9 @@ func validateTarget(target TargetConfig) (TargetConfig, error) {
 	}
 	if target.MaxPages > 100 {
 		return TargetConfig{}, fmt.Errorf("max_pages must be between 1 and 100")
+	}
+	if target.MaxFanoutRepositories < 0 || target.MaxFanoutRepositories > maxFanoutRepositoriesLimit {
+		return TargetConfig{}, fmt.Errorf("max_fanout_repositories must be between 0 and %d", maxFanoutRepositoriesLimit)
 	}
 	if target.APIBaseURL != "" {
 		if _, err := transport.ParseBaseURL("github dependabot", target.APIBaseURL); err != nil {
@@ -250,20 +261,6 @@ func normalizeOrganizationAlertRepositoryFullName(alert GitHubDependabotAlert) s
 	return owner + "/" + name
 }
 
-// organizationFanoutRepositories returns the allowlisted repositories owned
-// by the target organization, in allowlist order. An allowlisted repository
-// of another owner can never appear in this org's stream.
-func organizationFanoutRepositories(target TargetConfig) []string {
-	prefix := target.Organization + "/"
-	repositories := make([]string, 0, len(target.AllowedRepositories))
-	for _, repository := range target.AllowedRepositories {
-		if strings.HasPrefix(repository, prefix) {
-			repositories = append(repositories, repository)
-		}
-	}
-	return repositories
-}
-
 // fanoutRepositoryObject builds the repository object stamped onto a
 // per-repository fan-out alert from the normalized allowlist entry, because
 // the per-repository endpoint returns no repository object. repository_id
@@ -275,106 +272,6 @@ func fanoutRepositoryObject(repository string) GitHubDependabotRepository {
 		Name:     name,
 		Owner:    GitHubDependabotRepositoryOwner{Login: owner},
 	}
-}
-
-// fanoutFailureOutcome maps a failed per-repository read to its outcome and
-// to the outcome later repositories record. Only failures specific to one
-// repository let the fan-out continue: not_found, and a 403 the provider
-// marked as alerts-disabled. A rate limit stops the fan-out as
-// rate_limited. Any other class stops it as stopped, because the next read
-// against the same credential and provider would most likely fail the same
-// way.
-func fanoutFailureOutcome(err error) (outcome string, stop string) {
-	var providerErr GitHubDependabotError
-	if isProviderError(err, &providerErr) {
-		class := providerErr.FailureClass()
-		if class == GitHubDependabotFailureNotFound && providerErr.AlertsDisabled {
-			return fanoutOutcomeAlertsDisabled, ""
-		}
-		switch class {
-		case GitHubDependabotFailureNotFound:
-			return fanoutOutcomeFailed, ""
-		case GitHubDependabotFailureRateLimited:
-			return fanoutOutcomeRateLimited, fanoutOutcomeRateLimited
-		default:
-			return fanoutOutcomeFailed, fanoutOutcomeStopped
-		}
-	}
-	return fanoutOutcomeFailed, fanoutOutcomeStopped
-}
-
-// fanoutOutcomeReason returns the incomplete reason for a repository the
-// fan-out could not read, or "" when the repository's own read applies.
-func fanoutOutcomeReason(outcome string) string {
-	switch outcome {
-	case fanoutOutcomeFailed:
-		return "org_repository_read_failed"
-	case fanoutOutcomeAlertsDisabled:
-		return "org_repository_alerts_disabled"
-	case fanoutOutcomeRateLimited:
-		return "org_repository_read_rate_limited"
-	case fanoutOutcomeSkippedCap:
-		return "org_repository_fanout_cap_reached"
-	case fanoutOutcomeStopped:
-		return "org_repository_fanout_stopped"
-	default:
-		return ""
-	}
-}
-
-// mergeFanoutAlerts merges per-repository reads with the org window. A
-// repository's own read wins: its alerts are emitted first, and org-window
-// alerts for a repository whose own read was complete are dropped because
-// that read is the newer, whole truth for it. Org-window alerts of every
-// other allowlisted repository are kept so a failed, rate-limited, or
-// skipped read never loses facts the org window already held. Duplicates
-// collapse on (repository, alert number), the same identity the stable key
-// uses.
-func mergeFanoutAlerts(
-	target TargetConfig,
-	repositories []string,
-	reads map[string]GitHubDependabotAlertResult,
-	outcomes map[string]string,
-	orgAlerts []GitHubDependabotAlert,
-) []GitHubDependabotAlert {
-	type alertKey struct {
-		repository string
-		number     int
-	}
-	seen := map[alertKey]struct{}{}
-	merged := make([]GitHubDependabotAlert, 0, len(orgAlerts))
-	add := func(repository string, alert GitHubDependabotAlert) {
-		key := alertKey{repository: repository, number: alert.Number}
-		if _, ok := seen[key]; ok {
-			return
-		}
-		seen[key] = struct{}{}
-		merged = append(merged, alert)
-	}
-	for _, repository := range repositories {
-		read, ok := reads[repository]
-		if !ok {
-			continue
-		}
-		for _, alert := range read.Alerts {
-			// The per-repository endpoint omits the repository object, so
-			// stamp the requested repository: the envelope then derives the
-			// same repository_id, and so the same stable key, as the org path.
-			alert.Repository = fanoutRepositoryObject(repository)
-			add(repository, alert)
-		}
-	}
-	for _, alert := range orgAlerts {
-		repository := normalizeOrganizationAlertRepositoryFullName(alert)
-		if repository == "" || !target.RepositoryAllowed(repository) {
-			continue
-		}
-		if outcomes[repository] == fanoutOutcomeComplete {
-			continue
-		}
-		add(repository, alert)
-	}
-	return merged
 }
 
 // normalizeRepository normalizes one owner/name repository slug for config
@@ -439,6 +336,42 @@ func targetSetHash(target TargetConfig) string {
 	} else {
 		slugs = []string{target.Repository}
 	}
+	return hashRepositorySet(slugs)
+}
+
+// targetSetHashFor hashes the canonical repository set one collection
+// covers. In allowlist-free org mode the static allowlist is empty, so the
+// discovered set (the fan-out outcomes, or the window repositories when the
+// read never fanned out) is hashed instead: a repository joining or leaving
+// the organization commits a new generation instead of being skipped as
+// unchanged.
+func targetSetHashFor(target TargetConfig, collection alertCollection) string {
+	if target.IsOrganizationScope() && target.EnumerateOrgRepositories {
+		var slugs []string
+		for repository := range collection.fanoutOutcomes {
+			slugs = append(slugs, repository)
+		}
+		if len(slugs) == 0 {
+			seen := make(map[string]struct{})
+			for _, alert := range collection.alerts {
+				if repository := normalizeOrganizationAlertRepositoryFullName(alert); repository != "" {
+					if _, ok := seen[repository]; !ok {
+						seen[repository] = struct{}{}
+						slugs = append(slugs, repository)
+					}
+				}
+			}
+		}
+		if len(slugs) > 0 {
+			return hashRepositorySet(slugs)
+		}
+	}
+	return targetSetHash(target)
+}
+
+// hashRepositorySet hashes one canonical repository set: the slug slice is
+// sorted and deduplicated, so equal sets hash equal.
+func hashRepositorySet(slugs []string) string {
 	canonical := make([]string, 0, len(slugs))
 	for _, slug := range slugs {
 		if slug = strings.TrimSpace(slug); slug != "" {
@@ -464,7 +397,7 @@ func securityAlertFreshnessInputFor(target TargetConfig, collection alertCollect
 		pagesFetched:   collection.pagesFetched,
 		truncated:      collection.truncated,
 		fanoutOutcomes: collection.fanoutOutcomes,
-		targetSetHash:  targetSetHash(target),
+		targetSetHash:  targetSetHashFor(target, collection),
 	}
 }
 
