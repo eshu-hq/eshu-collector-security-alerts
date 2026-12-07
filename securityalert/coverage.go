@@ -74,14 +74,23 @@ func singleReadCollection(result GitHubDependabotAlertResult) alertCollection {
 	}
 }
 
-// coverageFor returns the coverage that applies to one alert's facts.
+// coverageFor returns the coverage that applies to one alert's facts. An
+// org-window-truncated collection marks every fact: the discovered set is
+// not a census, so even complete per-repository reads carry the window
+// reason alongside their repository identity. Allowlist collections never
+// set the flag, so their complete reads keep complete coverage.
 func (c alertCollection) coverageFor(alert GitHubDependabotAlert) repositoryAlertCollectionCoverage {
+	coverage := c.coverage
 	if c.repositoryCoverage != nil {
-		if coverage, ok := c.repositoryCoverage[normalizeOrganizationAlertRepositoryFullName(alert)]; ok {
-			return coverage
+		if rc, ok := c.repositoryCoverage[normalizeOrganizationAlertRepositoryFullName(alert)]; ok {
+			coverage = rc
 		}
 	}
-	return c.coverage
+	if c.orgWindowTruncated && !slices.Contains(coverage.extraReasons, orgWindowTruncatedReason) {
+		coverage.truncated = true
+		coverage.extraReasons = append(slices.Clone(coverage.extraReasons), orgWindowTruncatedReason)
+	}
+	return coverage
 }
 
 func repositoryAlertCollectionCoverageFromResult(

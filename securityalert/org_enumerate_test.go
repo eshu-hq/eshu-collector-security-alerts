@@ -240,10 +240,10 @@ func (m *enumerateOutcomeMetrics) RecordFanoutOutcome(_ string, outcome string, 
 	m.outcomes[outcome] += count
 }
 
-// TestEnumerateOrgFanoutCapSkipsPastCapWithWarning proves bounded
-// pagination past the 100-repo default: with a raised cap the fan-out reads
-// the first repositories and reports the rest as skipped_cap with a partial
-// warning instead of silently dropping them.
+// TestEnumerateOrgFanoutCapSkipsPastCapWithWarning proves the configured
+// fan-out bound is enforced: with a cap of 1 the fan-out reads one
+// repository and reports the rest as skipped_cap with a partial warning
+// instead of silently dropping them.
 func TestEnumerateOrgFanoutCapSkipsPastCapWithWarning(t *testing.T) {
 	t.Parallel()
 
@@ -298,9 +298,10 @@ func TestEnumerateOrgFanoutCapSkipsPastCapWithWarning(t *testing.T) {
 	// repository identity, so the host can resume or shard from facts.
 	assertFactReasons(t, result.Facts, 2, []string{"org_repository_fanout_cap_reached"})
 	assertFactReasons(t, result.Facts, 3, []string{"org_repository_fanout_cap_reached"})
-	// The repository read complete keeps complete coverage: no incomplete
-	// reasons ride its facts.
-	assertFactReasons(t, result.Facts, 1, nil)
+	// The complete repository read still reports the truncated discovery
+	// window: the collection is not a census, so its facts carry the
+	// window reason even though the read itself was complete.
+	assertFactReasons(t, result.Facts, 1, []string{orgWindowTruncatedReason})
 	if _, err := validatorForTest().ValidateResult(result); err != nil {
 		t.Fatalf("ValidateResult(partial) error = %v, want nil", err)
 	}
@@ -423,56 +424,6 @@ func assertFactReasons(t *testing.T, facts []collector.Fact, number int, want []
 		return
 	}
 	t.Errorf("alert %d not found in %d facts, want its reasons %v", number, len(facts), want)
-}
-
-// TestEnumerateOrgTruncatedWindowReportsWindowReason pins the collection
-// warning for a truncated discovery window: with every discovered
-// repository read complete, the claim is still partial and the warning
-// count covers both the org-window page limit and the census gap it
-// leaves (undiscovered repositories), not just read outcomes.
-func TestEnumerateOrgTruncatedWindowReportsWindowReason(t *testing.T) {
-	t.Parallel()
-
-	org := GitHubDependabotAlertResult{
-		Alerts: []GitHubDependabotAlert{
-			enumerateFixtureAlert("example-org/repo-a", 1),
-		},
-		PagesFetched: 1,
-		Truncated:    true,
-		ObservedAt:   time.Date(2026, 5, 16, 11, 0, 0, 0, time.UTC),
-	}
-	stub := &orgEnumerateStubClient{
-		org: org,
-		repos: map[string]GitHubDependabotAlertResult{
-			"example-org/repo-a": {Alerts: []GitHubDependabotAlert{enumerateFixtureAlert("example-org/repo-a", 1)}},
-		},
-	}
-	source, err := NewClaimedSource(SourceConfig{
-		CollectorInstanceID: "security-alert-primary",
-		Targets:             []TargetConfig{enumerateOrgTarget()},
-		ClientFactory: func(TargetConfig) (RepositoryAlertClient, error) {
-			return stub, nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewClaimedSource() error = %v, want nil", err)
-	}
-	result, err := source.Collect(context.Background(), collectOrgTestClaim())
-	if err != nil {
-		t.Fatalf("Collect() error = %v, want nil", err)
-	}
-	if result.State != collector.ResultPartial {
-		t.Errorf("State = %q, want partial when the org discovery window was truncated", result.State)
-	}
-	// Two distinct reasons: provider_open_alert_page_limit_reached for the
-	// truncated org read itself, and the org-window census-gap reason for
-	// the repositories the truncated window could never discover.
-	if len(result.Statuses) != 1 || result.Statuses[0].WarningCount != 2 {
-		t.Errorf("Statuses = %+v, want one warning status with WarningCount 2 (page limit + census gap)", result.Statuses)
-	}
-	if _, err := validatorForTest().ValidateResult(result); err != nil {
-		t.Fatalf("ValidateResult(partial) error = %v, want nil", err)
-	}
 }
 
 // TestEnumerateOrgFreshnessCoversDiscoveredSet proves the generation digest

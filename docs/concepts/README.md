@@ -30,8 +30,8 @@ Feed that alert through a claim for the scope `security-alert:github:example-org
 
 ## What it never does
 
-It never writes to GitHub. No dismissing alerts, no comments, no setting changes. And it stores nothing itself, since the host validates and commits. It never reads a repository outside `allowed_repositories`, and it never mints GitHub App tokens. The host mints those; this code only spends a token handed to it.
+It never writes to GitHub. No dismissing alerts, no comments, no setting changes. And it stores nothing itself, since the host validates and commits. It reads only repositories inside the target's collection boundary — the explicit `allowed_repositories`, or, for an allowlist-free org target, repositories owned by that organization and discovered in its own alert window — and it never mints GitHub App tokens. The host mints those; this code only spends a token handed to it.
 
-It never expands shard scopes or answers retirement claims, and it keeps no position between claims. Every claim starts at the top of the allowlist, and continuation state stays host-owned. It never imports Eshu core internals, and it never puts tokens, raw web addresses with credentials, or provider bodies into facts, logs, or status messages.
+It never expands shard scopes or answers retirement claims, and it keeps no position between claims. Every claim starts at the top of the fan-out set, and continuation state stays host-owned. It never imports Eshu core internals, and it never puts tokens, raw web addresses with credentials, or provider bodies into facts, logs, or status messages.
 
 The code mirrors the built-in collector's behavior byte-for-byte where it matters. Stable fact keys and wire payloads are pinned by golden tests, and emitted results are checked in tests against the pinned SDK's own validator.
