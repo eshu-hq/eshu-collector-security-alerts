@@ -33,6 +33,16 @@ type targetJSON struct {
 	RepositoryAlertLimit       int      `json:"repository_alert_limit"`
 	MaxPages                   int      `json:"max_pages"`
 	SourceURI                  string   `json:"source_uri"`
+	// EnumerateOrganizationRepositories opts an org target into
+	// allowlist-free collection: the fan-out set is discovered from the
+	// organization alert window instead of a static allowlist. Empty with
+	// an empty allowlist still fails closed; only an explicit true opens
+	// the organization-wide read.
+	EnumerateOrganizationRepositories bool `json:"enumerate_organization_repositories"`
+	// MaxFanoutRepositories bounds the per-repository follow-up reads one
+	// org claim issues after a truncated org read. Zero selects the
+	// default (100); values above the satellite limit fail closed.
+	MaxFanoutRepositories int `json:"max_fanout_repositories"`
 }
 
 // limitsJSON is the shared host-level limits stanza. It carries no
@@ -254,18 +264,20 @@ func mapTarget(target targetJSON, getenv func(string) string, host hostAppToken,
 			return securityalert.TargetConfig{}, fmt.Errorf("token_env %s did not resolve a credential", tokenEnv)
 		}
 		return securityalert.TargetConfig{
-			Provider:             strings.TrimSpace(target.Provider),
-			Scope:                strings.TrimSpace(target.Scope),
-			ScopeID:              strings.TrimSpace(target.ScopeID),
-			Repository:           strings.Trim(target.Repository, "/"),
-			Organization:         strings.Trim(target.Organization, "/"),
-			Token:                token,
-			AuthMode:             securityalert.AuthModeTokenEnv,
-			AllowedRepositories:  cleanStrings(target.AllowedRepositories),
-			APIBaseURL:           strings.TrimRight(strings.TrimSpace(target.APIBaseURL), "/"),
-			RepositoryAlertLimit: target.RepositoryAlertLimit,
-			MaxPages:             target.MaxPages,
-			SourceURI:            strings.TrimSpace(firstNonBlank(target.SourceURI, target.APIBaseURL)),
+			Provider:                 strings.TrimSpace(target.Provider),
+			Scope:                    strings.TrimSpace(target.Scope),
+			ScopeID:                  strings.TrimSpace(target.ScopeID),
+			Repository:               strings.Trim(target.Repository, "/"),
+			Organization:             strings.Trim(target.Organization, "/"),
+			Token:                    token,
+			AuthMode:                 securityalert.AuthModeTokenEnv,
+			AllowedRepositories:      cleanStrings(target.AllowedRepositories),
+			APIBaseURL:               strings.TrimRight(strings.TrimSpace(target.APIBaseURL), "/"),
+			RepositoryAlertLimit:     target.RepositoryAlertLimit,
+			MaxPages:                 target.MaxPages,
+			SourceURI:                strings.TrimSpace(firstNonBlank(target.SourceURI, target.APIBaseURL)),
+			EnumerateOrgRepositories: target.EnumerateOrganizationRepositories,
+			MaxFanoutRepositories:    target.MaxFanoutRepositories,
 		}, nil
 	case securityalert.AuthModeHostMinted:
 		if strings.TrimSpace(target.TokenEnv) != "" ||
@@ -281,18 +293,20 @@ func mapTarget(target targetJSON, getenv func(string) string, host hostAppToken,
 			return securityalert.TargetConfig{}, &configError{reason: reasonHostTokenMismatch, msg: "host_github_app_token is not scoped to the claim scope"}
 		}
 		return securityalert.TargetConfig{
-			Provider:             strings.TrimSpace(target.Provider),
-			Scope:                strings.TrimSpace(target.Scope),
-			ScopeID:              strings.TrimSpace(target.ScopeID),
-			Repository:           strings.Trim(target.Repository, "/"),
-			Organization:         strings.Trim(target.Organization, "/"),
-			Token:                host.Token,
-			AuthMode:             securityalert.AuthModeHostMinted,
-			AllowedRepositories:  cleanStrings(target.AllowedRepositories),
-			APIBaseURL:           strings.TrimRight(strings.TrimSpace(target.APIBaseURL), "/"),
-			RepositoryAlertLimit: target.RepositoryAlertLimit,
-			MaxPages:             target.MaxPages,
-			SourceURI:            strings.TrimSpace(firstNonBlank(target.SourceURI, target.APIBaseURL)),
+			Provider:                 strings.TrimSpace(target.Provider),
+			Scope:                    strings.TrimSpace(target.Scope),
+			ScopeID:                  strings.TrimSpace(target.ScopeID),
+			Repository:               strings.Trim(target.Repository, "/"),
+			Organization:             strings.Trim(target.Organization, "/"),
+			Token:                    host.Token,
+			AuthMode:                 securityalert.AuthModeHostMinted,
+			AllowedRepositories:      cleanStrings(target.AllowedRepositories),
+			APIBaseURL:               strings.TrimRight(strings.TrimSpace(target.APIBaseURL), "/"),
+			RepositoryAlertLimit:     target.RepositoryAlertLimit,
+			MaxPages:                 target.MaxPages,
+			SourceURI:                strings.TrimSpace(firstNonBlank(target.SourceURI, target.APIBaseURL)),
+			EnumerateOrgRepositories: target.EnumerateOrganizationRepositories,
+			MaxFanoutRepositories:    target.MaxFanoutRepositories,
 		}, nil
 	case securityalert.AuthModeGitHubApp:
 		return securityalert.TargetConfig{}, fmt.Errorf("auth_mode %q is not served over stdio: installation-token minting is host-owned and no mint callback crosses the request boundary", securityalert.AuthModeGitHubApp)

@@ -12,7 +12,9 @@ The file has three parts. `host` names the job identity Eshu plans, `process` sa
 | `repository` / `organization` | The `owner/repo` to read, or the organization login for an `org` target |
 | `auth_mode` | `token_env` (default) or `host_minted`. See Credentials below |
 | `token_env` | For `token_env` targets: name of the environment variable holding the GitHub token |
-| `allowed_repositories` | The only repositories this target may read; anything else is refused |
+| `allowed_repositories` | The only repositories this target may read; anything else is refused. May be empty for an `org` target with `enumerate_organization_repositories: true` |
+| `enumerate_organization_repositories` | `org` targets only: discover the fan-out set from the organization alert window instead of a static allowlist. Defaults to false; without it an empty allowlist fails closed |
+| `max_fanout_repositories` | `org` targets only: most per-repository follow-up reads per claim after a truncated org read. Zero selects the default (100); the satellite refuses values above 1000 |
 | `api_base_url` | GitHub API address, for example `https://api.github.com` |
 | `repository_alert_limit`, `max_pages` | Most alerts to return per repository read; most pages to fetch |
 | `source_uri` | Optional provenance address recorded on facts |
@@ -35,4 +37,10 @@ Direct `github_app` targets aren't served by this binary. Minting installation t
 
 Eshu gives each claim a deadline. The collector stops starting new GitHub calls shortly before it (the smaller of 2 seconds or 5% of the time left) and returns `retryable` with failure class `claim_deadline_exceeded` and no facts, instead of being killed mid-request or storing a half-finished read. A claim that arrives with no time left fails the same way at once, before any GitHub call.
 
-Read size is bounded by `repository_alert_limit` and `max_pages`, and for organization targets by a cap of 100 follow-up repository reads per claim. Repositories past a cap keep their facts with a note that coverage was cut short, and the run reports `partial` where the code marks it so.
+Read size is bounded by `repository_alert_limit` and `max_pages`, and for organization targets by a cap of `max_fanout_repositories` follow-up repository reads per claim (default 100). Repositories past a cap keep their facts with a note that coverage was cut short, and the run reports `partial` where the code marks it so.
+
+## Allowlist-free organization collection
+
+An `org` target with `enumerate_organization_repositories: true` collects the whole organization without hand-listing `allowed_repositories`. The fan-out repository set is discovered from the organization alert window: only repositories owned by the target organization are admitted, window alerts from any other owner are dropped, and a non-empty `allowed_repositories` still acts as a further filter. Repository scope ignores the flag, and an `org` target without both the flag and an allowlist keeps failing closed.
+
+Because the window only names repositories that have alerts, follow-up reads enrich rather than census: one bounded per-repository read per discovered repository (in deterministic sorted order) after a truncated org read. `max_fanout_repositories` raises the per-claim bound past the default 100 (up to 1000); one claim still sends at most `max_pages x (1 + bound)` provider page requests, so size the bound against the claim deadline and the GitHub rate-limit budget. Repositories past the bound keep their org-window facts with the `org_repository_fanout_cap_reached` reason, the run reports `partial` with a warning, and each repository's outcome (`complete`, `truncated`, `skipped_cap`, `failed`, `rate_limited`, `stopped`, `alerts_disabled`) is recorded on the fanout telemetry seam. The discovered set is enumerated in sorted order and the generation digest commits it, and every skipped repository's facts carry its repository identity with the reason, so the host — which owns cross-claim continuation — can resume or shard from the stable skipped set the facts report. A truncated org window itself keeps the run `partial` with a warning even when every discovered repository reads complete, because repositories past the window are never discovered.
