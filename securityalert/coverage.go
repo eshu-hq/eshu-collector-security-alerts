@@ -74,14 +74,23 @@ func singleReadCollection(result GitHubDependabotAlertResult) alertCollection {
 	}
 }
 
-// coverageFor returns the coverage that applies to one alert's facts.
+// coverageFor returns the coverage that applies to one alert's facts. An
+// org-window-truncated collection marks every fact: the discovered set is
+// not a census, so even complete per-repository reads carry the window
+// reason alongside their repository identity. Allowlist collections never
+// set the flag, so their complete reads keep complete coverage.
 func (c alertCollection) coverageFor(alert GitHubDependabotAlert) repositoryAlertCollectionCoverage {
+	coverage := c.coverage
 	if c.repositoryCoverage != nil {
-		if coverage, ok := c.repositoryCoverage[normalizeOrganizationAlertRepositoryFullName(alert)]; ok {
-			return coverage
+		if rc, ok := c.repositoryCoverage[normalizeOrganizationAlertRepositoryFullName(alert)]; ok {
+			coverage = rc
 		}
 	}
-	return c.coverage
+	if c.orgWindowTruncated && !slices.Contains(coverage.extraReasons, orgWindowTruncatedReason) {
+		coverage.truncated = true
+		coverage.extraReasons = append(slices.Clone(coverage.extraReasons), orgWindowTruncatedReason)
+	}
+	return coverage
 }
 
 func repositoryAlertCollectionCoverageFromResult(
@@ -141,6 +150,12 @@ type securityAlertFreshnessInput struct {
 	truncated      bool
 	fanoutOutcomes map[string]string
 	targetSetHash  string
+	// orgWindowTruncated records that the facts carry the
+	// org-window annotation. The collection was already truncated
+	// before the annotation existed, so without this input a stable
+	// feed's digest is identical before and after the annotation and
+	// the host skips the generation that would store the new payload.
+	orgWindowTruncated bool
 }
 
 type securityAlertFreshnessSnapshot struct {
@@ -197,6 +212,12 @@ func securityAlertFreshnessHint(input securityAlertFreshnessInput) string {
 	}
 	if len(input.fanoutOutcomes) > 0 {
 		digest["org_fanout"] = input.fanoutOutcomes
+	}
+	// Only annotated collections hash differently, so unaffected feeds
+	// keep their digest and skip as unchanged while an annotated feed
+	// commits one generation carrying the new fact payload.
+	if input.orgWindowTruncated {
+		digest["org_window_truncated"] = true
 	}
 	if input.targetSetHash != "" {
 		digest["target_set"] = input.targetSetHash

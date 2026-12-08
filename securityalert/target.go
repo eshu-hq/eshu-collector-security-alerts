@@ -393,11 +393,12 @@ func hashRepositorySet(slugs []string) string {
 
 func securityAlertFreshnessInputFor(target TargetConfig, collection alertCollection) securityAlertFreshnessInput {
 	return securityAlertFreshnessInput{
-		alerts:         collection.alerts,
-		pagesFetched:   collection.pagesFetched,
-		truncated:      collection.truncated,
-		fanoutOutcomes: collection.fanoutOutcomes,
-		targetSetHash:  targetSetHashFor(target, collection),
+		alerts:             collection.alerts,
+		pagesFetched:       collection.pagesFetched,
+		truncated:          collection.truncated,
+		fanoutOutcomes:     collection.fanoutOutcomes,
+		targetSetHash:      targetSetHashFor(target, collection),
+		orgWindowTruncated: collection.orgWindowTruncated,
 	}
 }
 
