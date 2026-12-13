@@ -10,31 +10,48 @@ import (
 	"github.com/eshu-hq/eshu-sdk/factschema"
 )
 
-// SchemaVersionV1 is the first repository security-alert fact schema. The
-// single emitted kind is at 1.0.0 today (in-tree EXTRACTION_PREP census §4).
+// SchemaVersionV1 is the schema version every emitted security_alert kind
+// carries today: repository_alert, code_scanning_alert, and
+// secret_scanning_alert are all at 1.0.0.
 //
 // SDK GAP (carried): the published factschema module exposes the fact kind
-// string (factschema.FactKindSecurityAlertRepositoryAlert) and the contract
-// payload encoder, but no per-kind schema-version map and no
-// ValidateSchemaVersion admission helper. Until the SDK gains that helper,
-// this producer carries the locked version locally and fails closed on
-// anything else. Do NOT widen this map without a core-qualified SDK pin.
+// strings and the contract payload encoders, but no per-kind schema-version
+// map and no ValidateSchemaVersion admission helper. Until the SDK gains that
+// helper, this producer carries the locked version locally and fails closed
+// on anything else. Do NOT widen this map without a core-qualified SDK pin.
 const SchemaVersionV1 = "1.0.0"
 
-// KindRepositoryAlert identifies one repository-scoped provider security
-// alert. It is the only kind this producer may emit.
+// KindRepositoryAlert identifies one repository-scoped provider dependency
+// security alert (GitHub Dependabot).
 const KindRepositoryAlert = factschema.FactKindSecurityAlertRepositoryAlert
 
-// SchemaVersionForKind returns the locked schema version for the emitted
-// kind. Declared kinds are absent: this producer must never emit them.
-func SchemaVersionForKind(kind string) (string, bool) {
-	if kind != KindRepositoryAlert {
-		return "", false
-	}
-	return SchemaVersionV1, true
+// KindCodeScanningAlert identifies one repository-scoped static analysis
+// alert (GitHub code scanning).
+const KindCodeScanningAlert = factschema.FactKindSecurityAlertCodeScanningAlert
+
+// KindSecretScanningAlert identifies one repository-scoped leaked-credential
+// alert (GitHub secret scanning). Its payload is metadata only: no raw
+// secret value, snippet, or free-text comment ever rides on it.
+const KindSecretScanningAlert = factschema.FactKindSecurityAlertSecretScanningAlert
+
+// EmittedKinds returns every fact kind this producer may emit, in the order
+// the manifest declares them.
+func EmittedKinds() []string {
+	return []string{KindRepositoryAlert, KindCodeScanningAlert, KindSecretScanningAlert}
 }
 
-// CheckSchemaVersion admits only the locked 1.0.0 version for the emitted
+// SchemaVersionForKind returns the locked schema version for an emitted
+// kind. Kinds this producer does not emit are absent.
+func SchemaVersionForKind(kind string) (string, bool) {
+	switch kind {
+	case KindRepositoryAlert, KindCodeScanningAlert, KindSecretScanningAlert:
+		return SchemaVersionV1, true
+	default:
+		return "", false
+	}
+}
+
+// CheckSchemaVersion admits only the locked 1.0.0 version for an emitted
 // kind and fails closed on unknown kinds and foreign versions.
 func CheckSchemaVersion(kind, version string) error {
 	locked, ok := SchemaVersionForKind(kind)

@@ -26,7 +26,6 @@ const (
 	collectionCoverageComplete   = "complete"
 	collectionCoverageIncomplete = "incomplete"
 
-	collectionOpenAlertStateFilter       = githubDependabotOpenAlertState
 	collectionOpenPageLimitReachedReason = "provider_open_alert_page_limit_reached"
 )
 
@@ -37,9 +36,11 @@ const (
 const orgWindowTruncatedReason = "org_window_truncated"
 
 // repositoryAlertCollectionCoverage is the provider-read coverage stamped
-// onto every fact of one repository. extraReasons carries org fan-out
-// reasons on top of the page-limit reason; it is set only on truncated
-// coverage.
+// onto every fact of one repository. truncated records that the read itself
+// hit its page bound; extraReasons carries every other incompleteness
+// reason (org fan-out outcomes, the org-window annotation). Either one makes
+// the coverage incomplete, and every extra reason is always reported: a
+// reason is never dropped because the page bound was not also reached.
 type repositoryAlertCollectionCoverage struct {
 	pagesFetched int
 	truncated    bool
@@ -60,6 +61,17 @@ type alertCollection struct {
 	// max_pages. The discovered set is then not a census, so the
 	// collection stays partial with a warning.
 	orgWindowTruncated bool
+	// stateFilter is the canonical Dependabot state filter the reads
+	// requested; it rides on every fact as collection_state_filter.
+	stateFilter string
+	// warnings counts per-alert and per-surface warnings by bounded reason
+	// code (an alert skipped for an unsupported package ecosystem, a
+	// disabled scanning surface). Warnings are deterministic exclusions,
+	// not read gaps: they surface on a warning status without making the
+	// collection partial.
+	warnings map[string]int
+	// scanning carries the code and secret scanning surface reads.
+	scanning scanningCollection
 }
 
 // singleReadCollection wraps one bounded provider read without fan-out.
@@ -87,7 +99,6 @@ func (c alertCollection) coverageFor(alert GitHubDependabotAlert) repositoryAler
 		}
 	}
 	if c.orgWindowTruncated && !slices.Contains(coverage.extraReasons, orgWindowTruncatedReason) {
-		coverage.truncated = true
 		coverage.extraReasons = append(slices.Clone(coverage.extraReasons), orgWindowTruncatedReason)
 	}
 	return coverage
@@ -109,37 +120,60 @@ func repositoryAlertCollectionCoverageFromResult(
 func annotateRepositoryAlertCollectionCoverage(
 	payload map[string]any,
 	coverage repositoryAlertCollectionCoverage,
+	stateFilter string,
 ) {
+	if strings.TrimSpace(stateFilter) == "" {
+		stateFilter = DependabotStateFilter(nil)
+	}
 	payload["source_freshness"] = coverage.sourceFreshness()
 	payload["collection_coverage_state"] = coverage.coverageState()
-	payload["collection_truncated"] = coverage.truncated
+	payload["collection_truncated"] = coverage.incomplete()
 	payload["collection_pages_fetched"] = int64(coverage.pagesFetched)
-	payload["collection_state_filter"] = collectionOpenAlertStateFilter
+	payload["collection_state_filter"] = stateFilter
 	if reasons := coverage.incompleteReasons(); len(reasons) > 0 {
 		payload["collection_incomplete_reasons"] = reasons
 	}
 }
 
+// incomplete reports whether the coverage is not a census: the read hit its
+// page bound, or any extra reason (an org fan-out outcome, the org-window
+// annotation) applies.
+func (c repositoryAlertCollectionCoverage) incomplete() bool {
+	return c.truncated || len(c.extraReasons) > 0
+}
+
 func (c repositoryAlertCollectionCoverage) sourceFreshness() string {
-	if c.truncated {
+	if c.incomplete() {
 		return securityAlertSourceFreshnessPartial
 	}
 	return securityAlertSourceFreshnessActive
 }
 
 func (c repositoryAlertCollectionCoverage) coverageState() string {
-	if c.truncated {
+	if c.incomplete() {
 		return collectionCoverageIncomplete
 	}
 	return collectionCoverageComplete
 }
 
+// incompleteReasons returns every reason the coverage is incomplete, in a
+// stable order: the page-limit reason first when the read hit its bound,
+// then every extra reason exactly once. Extra reasons are reported even when
+// the read itself completed, so a fan-out failure or the org-window
+// annotation is never silently dropped.
 func (c repositoryAlertCollectionCoverage) incompleteReasons() []string {
-	if !c.truncated {
+	if !c.incomplete() {
 		return nil
 	}
-	reasons := []string{collectionOpenPageLimitReachedReason}
-	reasons = append(reasons, c.extraReasons...)
+	reasons := make([]string, 0, 1+len(c.extraReasons))
+	if c.truncated {
+		reasons = append(reasons, collectionOpenPageLimitReachedReason)
+	}
+	for _, reason := range c.extraReasons {
+		if reason = strings.TrimSpace(reason); reason != "" && !slices.Contains(reasons, reason) {
+			reasons = append(reasons, reason)
+		}
+	}
 	return reasons
 }
 
@@ -156,6 +190,13 @@ type securityAlertFreshnessInput struct {
 	// feed's digest is identical before and after the annotation and
 	// the host skips the generation that would store the new payload.
 	orgWindowTruncated bool
+	// stateFilter is the Dependabot state filter the facts carry as
+	// collection_state_filter: a filter change rewrites every payload, so
+	// it must commit a new generation even when the alert set is equal.
+	stateFilter string
+	// scanning holds the enabled code and secret scanning digest sections;
+	// nil for a Dependabot-only target, so its digest is unchanged.
+	scanning map[string]any
 }
 
 type securityAlertFreshnessSnapshot struct {
@@ -221,6 +262,12 @@ func securityAlertFreshnessHint(input securityAlertFreshnessInput) string {
 	}
 	if input.targetSetHash != "" {
 		digest["target_set"] = input.targetSetHash
+	}
+	if input.stateFilter != "" {
+		digest["state_filter"] = input.stateFilter
+	}
+	for key, value := range input.scanning {
+		digest[key] = value
 	}
 	raw, err := json.Marshal(digest)
 	if err != nil {

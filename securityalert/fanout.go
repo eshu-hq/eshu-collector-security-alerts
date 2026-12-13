@@ -26,14 +26,15 @@ import (
 // max_pages are never discovered, read, or counted as skipped — so the
 // collection stays partial with an org-window reason. Repositories past
 // the fan-out bound keep their org-window facts, which carry the cap
-// reason alongside their repository identity, so the host — which owns
-// cross-claim continuation — can raise the bound or shard from the sorted
-// skipped set the facts report.
+// reason alongside their repository identity.
 //
-// Single-claim split: the in-tree census additionally persists a cross-claim
-// cursor so the next claim resumes behind a failed repository. The extracted
-// producer owns no database handles, so every claim starts at the top and
-// the host owns continuation.
+// Resumable fan-out: when the fan-out set exceeds the bound, a derived
+// fanoutCursor picks which bound-sized window of the set this claim reads.
+// The window is stable for one rotation period (so a retry re-reads the
+// same repositories) and advances each period, so every repository past
+// the bound is read within at most two cycles of windows instead of the
+// fan-out restarting at index 0 on every claim. Repositories outside the current window keep
+// their org-window facts with the cap reason, exactly as before.
 func (s *ClaimedSource) fanOutOrganization(
 	ctx context.Context,
 	target targetRuntime,
@@ -60,6 +61,7 @@ func (s *ClaimedSource) fanOutOrganization(
 		return singleReadCollection(org), nil
 	}
 	bound := effectiveMaxFanoutRepositories(target.config)
+	cursor := newFanoutCursor(target.config.ScopeID, len(repositories), bound, target.config.FanoutRotation, s.now())
 	reads := make(map[string]GitHubDependabotAlertResult, len(repositories))
 	// stopOutcome is set by the first read failure that is neither not_found
 	// nor an alerts-disabled 403: it is the outcome every later repository
@@ -69,7 +71,7 @@ func (s *ClaimedSource) fanOutOrganization(
 		var outcome string
 		var coverage repositoryAlertCollectionCoverage
 		switch {
-		case i >= bound:
+		case !cursor.reads(i):
 			outcome = fanoutOutcomeSkippedCap
 		case stopOutcome != "":
 			outcome = stopOutcome
@@ -312,9 +314,7 @@ func (c *enumeratingClient) ListRepositoryAlertsPages(
 	repository string,
 	maxPages int,
 ) (GitHubDependabotAlertResult, error) {
-	config := c.base
-	config.AllowedRepositories = append(append([]string{}, c.base.AllowedRepositories...), c.discovered...)
-	return NewGitHubDependabotClient(config).ListRepositoryAlertsPages(ctx, repository, maxPages)
+	return NewGitHubDependabotClient(c.discoveredConfig()).ListRepositoryAlertsPages(ctx, repository, maxPages)
 }
 
 // noteDiscovered records the target-organization repositories of one org
@@ -335,4 +335,54 @@ func (c *enumeratingClient) noteDiscovered(alerts []GitHubDependabotAlert) {
 		c.known[repository] = struct{}{}
 		c.discovered = append(c.discovered, repository)
 	}
+}
+
+// ListOrganizationCodeScanningAlertsPages serves the org code scanning
+// window through the production client.
+func (c *enumeratingClient) ListOrganizationCodeScanningAlertsPages(
+	ctx context.Context,
+	organization string,
+	maxPages int,
+) (GitHubCodeScanningAlertResult, error) {
+	return NewGitHubDependabotClient(c.base).ListOrganizationCodeScanningAlertsPages(ctx, organization, maxPages)
+}
+
+// ListOrganizationSecretScanningAlertsPages serves the org secret scanning
+// window through the production client.
+func (c *enumeratingClient) ListOrganizationSecretScanningAlertsPages(
+	ctx context.Context,
+	organization string,
+	maxPages int,
+) (GitHubSecretScanningAlertResult, error) {
+	return NewGitHubDependabotClient(c.base).ListOrganizationSecretScanningAlertsPages(ctx, organization, maxPages)
+}
+
+// ListRepositoryCodeScanningAlertsPages serves one per-repository code
+// scanning read for a discovered repository, refusing anything else exactly
+// as a static allowlist miss.
+func (c *enumeratingClient) ListRepositoryCodeScanningAlertsPages(
+	ctx context.Context,
+	repository string,
+	maxPages int,
+) (GitHubCodeScanningAlertResult, error) {
+	return NewGitHubDependabotClient(c.discoveredConfig()).ListRepositoryCodeScanningAlertsPages(ctx, repository, maxPages)
+}
+
+// ListRepositorySecretScanningAlertsPages serves one per-repository secret
+// scanning read for a discovered repository, refusing anything else exactly
+// as a static allowlist miss.
+func (c *enumeratingClient) ListRepositorySecretScanningAlertsPages(
+	ctx context.Context,
+	repository string,
+	maxPages int,
+) (GitHubSecretScanningAlertResult, error) {
+	return NewGitHubDependabotClient(c.discoveredConfig()).ListRepositorySecretScanningAlertsPages(ctx, repository, maxPages)
+}
+
+// discoveredConfig is the production client config widened to the
+// repositories discovered in this target's organization window.
+func (c *enumeratingClient) discoveredConfig() GitHubDependabotClientConfig {
+	config := c.base
+	config.AllowedRepositories = append(append([]string{}, c.base.AllowedRepositories...), c.discovered...)
+	return config
 }

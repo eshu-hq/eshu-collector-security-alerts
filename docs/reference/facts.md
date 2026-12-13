@@ -7,8 +7,10 @@ Every kind below sits at schema `1.0.0` with confidence `reported`, meaning the 
 | Fact kind | One fact describes |
 | --- | --- |
 | `security_alert.repository_alert` | one Dependabot alert on one repository |
+| `security_alert.code_scanning_alert` | one code scanning alert on one repository: rule ID and name, rule and security severity, CWE IDs, tool name and version, file path with line and column range, ref, commit, state, dismissal reason, timestamps, and a cleaned URL |
+| `security_alert.secret_scanning_alert` | one secret scanning alert on one repository, metadata only: secret type and display name, validity, resolution, state, bypass and leak flags, first commit location, timestamps, and a cleaned URL. Never the secret value, a snippet, or a comment |
 
-Web addresses are cleaned before anything leaves the collector, each fact notes how complete its read was (for example, whether paging or the organization follow-up was cut short), and facts carry a freshness digest so Eshu can spot duplicate work.
+Web addresses are cleaned before anything leaves the collector (scanning alert URLs also lose their query string and fragment). Dependabot facts note how complete their read was (for example, whether paging or the organization follow-up was cut short) and which alert states were requested. Scanning facts carry exactly the declared contract fields and nothing else, and the generation carries a freshness digest so Eshu can spot duplicate work.
 
 All of these kinds belong to Eshu core, so the host refuses them without a producer grant (written permission for this component to publish that kind). Eshu core issues grants. This repository mints none.
 

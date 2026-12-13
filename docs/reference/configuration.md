@@ -15,8 +15,12 @@ The file has three parts. `host` names the job identity Eshu plans, `process` sa
 | `allowed_repositories` | The only repositories this target may read; anything else is refused. May be empty for an `org` target with `enumerate_organization_repositories: true` |
 | `enumerate_organization_repositories` | `org` targets only: discover the fan-out set from the organization alert window instead of a static allowlist. Defaults to false; without it an empty allowlist fails closed |
 | `max_fanout_repositories` | `org` targets only: most per-repository follow-up reads per claim after a truncated org read. Zero selects the default (100); the satellite refuses values above 1000 |
+| `fanout_rotation_seconds` | `org` targets only: how long one fan-out window stays current when the fan-out set is larger than `max_fanout_repositories`. Zero selects 3600; allowed range 60 to 604800. Set it to the claim cadence. See Resumable fan-out below |
+| `dependabot_states` | Dependabot alert states to collect: any of `open`, `fixed`, `dismissed`, `auto_dismissed`. Empty selects all four; an unknown state fails closed as `invalid_config`. Facts record the filter in `collection_state_filter` |
+| `code_scanning_alerts` | `true` opts the target into GitHub code scanning collection (`security_alert.code_scanning_alert`). Defaults to false. The token needs code scanning read access |
+| `secret_scanning_alerts` | `true` opts the target into metadata-only GitHub secret scanning collection (`security_alert.secret_scanning_alert`). Defaults to false. The token needs secret scanning read access. Raw secret values are never requested or emitted |
 | `api_base_url` | GitHub API address, for example `https://api.github.com` |
-| `repository_alert_limit`, `max_pages` | Most alerts to return per repository read; most pages to fetch |
+| `repository_alert_limit`, `max_pages` | Most alerts to return per page (1 to 100, default 100); most pages to fetch per read (1 to 100, default 10) |
 | `source_uri` | Optional provenance address recorded on facts |
 
 `config.limits` carries the shared host-level caps (`maxRecordsPerClaim`, `maxPayloadBytes`, `maxResultBytes`, `claimTimeoutSeconds`), and the host enforces them. One practical note: a large organization read can pass the host's default 4 MiB output cap, so raise `process.stdout_limit_bytes` together with your per-claim expectations, as the example does.
@@ -37,10 +41,33 @@ Direct `github_app` targets aren't served by this binary. Minting installation t
 
 Eshu gives each claim a deadline. The collector stops starting new GitHub calls shortly before it (the smaller of 2 seconds or 5% of the time left) and returns `retryable` with failure class `claim_deadline_exceeded` and no facts, instead of being killed mid-request or storing a half-finished read. A claim that arrives with no time left fails the same way at once, before any GitHub call.
 
-Read size is bounded by `repository_alert_limit` and `max_pages`, and for organization targets by a cap of `max_fanout_repositories` follow-up repository reads per claim (default 100). Repositories past a cap keep their facts with a note that coverage was cut short, and the run reports `partial` where the code marks it so.
+Read size is bounded by `repository_alert_limit` and `max_pages` (default 10 pages per read, so 1000 alerts per endpoint at the default page size), and for organization targets by a cap of `max_fanout_repositories` follow-up repository reads per claim (default 100). Each enabled scanning surface adds one bounded read of up to `max_pages` pages. Repositories past a cap keep their facts with a note that coverage was cut short, and the run reports `partial` where the code marks it so.
+
+## Complete generations and warnings
+
+A claim that read every enabled surface to the end returns `complete` and sets `trusted_deletion` on its generation, attesting that an empty or shrunken successor is legitimate. Any read gap (a page bound, a fan-out cap or failure, a truncated org window) returns `partial` without that attestation.
+
+Some exclusions are deterministic rather than read gaps, so they keep a complete run complete and ride on a separate warning status instead:
+
+| Warning reason | Meaning |
+| --- | --- |
+| `unsupported_package_ecosystem` | A Dependabot alert in an ecosystem with no supported package identity (for example GitHub Actions) was skipped. Every other alert still emits |
+| `invalid_package_identity` | A Dependabot alert whose package name breaks its ecosystem's rules (for example a Maven name without `group:artifact`) was skipped |
+| `invalid_code_scanning_alert`, `invalid_secret_scanning_alert` | A scanning alert missing its required rule ID or secret type was skipped |
+| `code_scanning_unavailable`, `secret_scanning_unavailable` | The provider reported the surface absent, disabled, or unlicensed for the target. No facts for that surface this claim |
+
+The diagnostic line on stderr lists the warning reasons and counts; it never names a repository, package, URL, or credential.
+
+## Secret scanning is metadata only
+
+Secret scanning facts carry the detector (`secret_type`, `secret_type_display_name`), validity, resolution, state, timestamps, the first commit location (path, line and column bounds, commit SHA), and a cleaned alert URL. The collector requests every page with `hide_secret=true`, decodes the provider response into a type that declares no raw-secret, snippet, or comment field, and builds the payload only through the shared fact-schema encoder. Validity and resolution values outside their closed sets are dropped, never echoed. Tests plant a raw-secret canary in every provider field and assert it never appears in facts, anchors, statuses, warnings, logs, or errors.
 
 ## Allowlist-free organization collection
 
 An `org` target with `enumerate_organization_repositories: true` collects the whole organization without hand-listing `allowed_repositories`. The fan-out repository set is discovered from the organization alert window: only repositories owned by the target organization are admitted, window alerts from any other owner are dropped, and a non-empty `allowed_repositories` still acts as a further filter. Repository scope ignores the flag, and an `org` target without both the flag and an allowlist keeps failing closed.
 
-Because the window only names repositories that have alerts, follow-up reads enrich rather than census: one bounded per-repository read per discovered repository (in deterministic sorted order) after a truncated org read. `max_fanout_repositories` raises the per-claim bound past the default 100 (up to 1000); one claim still sends at most `max_pages x (1 + bound)` provider page requests, so size the bound against the claim deadline and the GitHub rate-limit budget. Repositories past the bound keep their org-window facts with the `org_repository_fanout_cap_reached` reason, the run reports `partial` with a warning, and each repository's outcome (`complete`, `truncated`, `skipped_cap`, `failed`, `rate_limited`, `stopped`, `alerts_disabled`) is recorded on the fanout telemetry seam. The discovered set is enumerated in sorted order and the generation digest commits it, and every skipped repository's facts carry its repository identity with the reason, so the host — which owns cross-claim continuation — can resume or shard from the stable skipped set the facts report. A truncated org window itself keeps the run `partial` with a warning even when every discovered repository reads complete, because repositories past the window are never discovered.
+Because the window only names repositories that have alerts, follow-up reads enrich rather than census: one bounded per-repository read per discovered repository (in deterministic sorted order) after a truncated org read. `max_fanout_repositories` raises the per-claim bound past the default 100 (up to 1000); one claim sends at most `max_pages x (1 + bound + enabled_scanning_surfaces)` provider page requests (see the size-limits section above; with both code and secret scanning enabled, up to `max_pages x (3 + bound)`), so size the bound against the claim deadline and the GitHub rate-limit budget. Repositories past the bound keep their org-window facts with the `org_repository_fanout_cap_reached` reason, the run reports `partial` with a warning, and each repository's outcome (`complete`, `truncated`, `skipped_cap`, `failed`, `rate_limited`, `stopped`, `alerts_disabled`) is recorded on the fanout telemetry seam. The discovered set is enumerated in sorted order and the generation digest commits it, and every skipped repository's facts carry its repository identity with the reason. A truncated org window itself keeps the run `partial` with a warning even when every discovered repository reads complete, because repositories past the window are never discovered.
+
+## Resumable fan-out
+
+When the fan-out set is larger than `max_fanout_repositories`, the set is split into aligned windows of that size and each claim reads one window instead of restarting at the first repository. The collector stores nothing, so the cursor is derived from the clock: one window stays current for `fanout_rotation_seconds`, and the next period moves to the next window. Retries inside one period re-read the same window, so a retried claim is idempotent. Each cycle of windows visits every window once, starting from an offset hashed from the scope and the cycle, so a claim cadence that is a multiple of the rotation period cannot lock onto a subset of windows. Every repository past the bound gets its own read within at most two cycles. Repositories outside the current window keep their org-window facts with the `org_repository_fanout_cap_reached` reason, and the run stays `partial`.

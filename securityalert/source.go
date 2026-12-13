@@ -25,8 +25,9 @@ const (
 
 // maxOrganizationFanoutRepositories is the default bound on the
 // per-repository follow-up reads one org claim issues after a truncated
-// org read. With the org read itself, one claim sends at most max_pages x
-// (1 + cap) provider page requests. Repositories past the cap keep their
+// org read. With the org read itself and any enabled code/secret scanning
+// surfaces, one claim sends at most max_pages x (1 + cap + enabled_scanning_surfaces)
+// provider page requests (see docs/reference/configuration.md size-limits section). Repositories past the cap keep their
 // org-window facts with the cap-reached coverage reason. Operators may raise
 // the bound per target up to maxFanoutRepositoriesLimit.
 const maxOrganizationFanoutRepositories = 100
@@ -108,6 +109,24 @@ type TargetConfig struct {
 	// order, so the host (which owns continuation) can resume or shard
 	// from the reported skipped set.
 	MaxFanoutRepositories int
+	// FanoutRotation is how long one fan-out window stays current when the
+	// fan-out set exceeds MaxFanoutRepositories (see fanoutCursor). Zero
+	// selects one hour; set it to the claim cadence so each claim resumes
+	// at the next window.
+	FanoutRotation time.Duration
+	// DependabotStates selects the Dependabot alert states collected.
+	// Empty selects DefaultDependabotStates (open, fixed, dismissed,
+	// auto_dismissed); an unknown state fails closed at construction.
+	DependabotStates []string
+	// CodeScanningAlerts opts the target into GitHub code scanning
+	// collection (security_alert.code_scanning_alert). The credential then
+	// needs code scanning read access.
+	CodeScanningAlerts bool
+	// SecretScanningAlerts opts the target into metadata-only GitHub secret
+	// scanning collection (security_alert.secret_scanning_alert). The
+	// credential then needs secret scanning read access. No raw secret
+	// value is ever requested, held, or emitted.
+	SecretScanningAlerts bool
 }
 
 // IsOrganizationScope reports whether the target polls the organization-wide
@@ -190,6 +209,11 @@ func NewClaimedSource(config SourceConfig) (*ClaimedSource, error) {
 		if err != nil {
 			return nil, fmt.Errorf("target %d client: %w", i, err)
 		}
+		if validated.CodeScanningAlerts || validated.SecretScanningAlerts {
+			if _, ok := client.(ScanningAlertClient); !ok {
+				return nil, fmt.Errorf("target %d client does not support code or secret scanning collection", i)
+			}
+		}
 		targets[validated.ScopeID] = targetRuntime{config: validated, client: client}
 	}
 	if len(targets) == 0 {
@@ -217,29 +241,48 @@ func (s *ClaimedSource) Collect(
 	ctx context.Context,
 	claim collector.Claim,
 ) (collector.Result, error) {
+	outcome, err := s.CollectWithWarnings(ctx, claim)
+	return outcome.Result, err
+}
+
+// CollectOutcome is one collected claim: the wire Result plus the bounded
+// warning reason counts behind its warning status, for the caller's
+// diagnostic line. Warning reasons are closed codes (for example
+// unsupported_package_ecosystem); they never carry a repository, package,
+// URL, or provider value.
+type CollectOutcome struct {
+	Result   collector.Result
+	Warnings map[string]int
+}
+
+// CollectWithWarnings is Collect plus the warning reason counts.
+func (s *ClaimedSource) CollectWithWarnings(
+	ctx context.Context,
+	claim collector.Claim,
+) (CollectOutcome, error) {
 	if strings.TrimSpace(claim.InstanceID) != s.collectorInstanceID {
-		return collector.Result{}, fmt.Errorf(
+		return CollectOutcome{}, fmt.Errorf(
 			"security alert work item collector_instance_id %q does not match source %q",
 			claim.InstanceID,
 			s.collectorInstanceID,
 		)
 	}
 	if claim.CollectorKind != "" && claim.CollectorKind != CollectorKind {
-		return collector.Result{}, fmt.Errorf("security alert source cannot collect %q work items", claim.CollectorKind)
+		return CollectOutcome{}, fmt.Errorf("security alert source cannot collect %q work items", claim.CollectorKind)
 	}
 	// Strict source_system binding: the SDK host validator requires every
 	// fact's source_ref.source_system to equal the claim's, and this
 	// producer only emits security_alert evidence. A foreign or blank value
 	// can never be admitted, so it fails closed here instead of at commit.
 	if claim.SourceSystem != CollectorKind {
-		return collector.Result{}, fmt.Errorf("security alert source cannot collect %q source_system claims", claim.SourceSystem)
+		return CollectOutcome{}, fmt.Errorf("security alert source cannot collect %q source_system claims", claim.SourceSystem)
 	}
 	if strings.TrimSpace(claim.GenerationID) == "" {
-		return collector.Result{}, fmt.Errorf("security alert work item generation_id is required")
+		return CollectOutcome{}, fmt.Errorf("security alert work item generation_id is required")
 	}
 	target, ok := s.targets[strings.TrimSpace(claim.Scope.ID)]
 	if !ok {
-		return collector.Result{}, transport.NewProviderFailure(
+		return CollectOutcome{}, transport.NewProviderFailure(
 			ProviderGitHubDependabot, transport.FailureRetryable, false,
 			fmt.Errorf("security alert target scope_id is not configured"),
 		)
@@ -251,7 +294,7 @@ func (s *ClaimedSource) Collect(
 		failure := classifiedProviderFailure(err)
 		s.recordFetch(target.config, string(failure.FailureClass()), startedAt)
 		s.recordRateLimit(target.config, string(failure.FailureClass()))
-		return collector.Result{}, failure
+		return CollectOutcome{}, failure
 	}
 	s.recordFetch(target.config, "success", startedAt)
 
@@ -261,53 +304,18 @@ func (s *ClaimedSource) Collect(
 	}
 	facts, err := s.envelopes(claim, target.config, collection)
 	if err != nil {
-		return collector.Result{}, err
+		return CollectOutcome{}, err
 	}
+	scanningFacts, err := s.scanningEnvelopes(claim, target.config, collection, collection.warnings)
+	if err != nil {
+		return CollectOutcome{}, err
+	}
+	facts = append(facts, scanningFacts...)
 	s.recordFacts(target.config, facts)
-	return s.result(claim, target.config, collection, observedAt, facts), nil
-}
-
-// result assembles the wire Result. A partial or truncated read stays a
-// partial Result with a warning status so the host never mistakes bounded
-// evidence for complete evidence; the SDK validator requires that status.
-func (s *ClaimedSource) result(
-	claim collector.Claim,
-	target TargetConfig,
-	collection alertCollection,
-	observedAt time.Time,
-	facts []collector.Fact,
-) collector.Result {
-	state := collector.ResultComplete
-	// The host reads its result line (extension_status.fact_count) and
-	// eshu_dp_component_extension_reported_facts_total from status.fact_count,
-	// never from len(Facts), so a complete result carries a complete status that
-	// reports the facts it emits. Without it the host logs fact_count=0 for a
-	// claim that commits every fact (eshu-hq/eshu#9289).
-	statuses := []collector.Status{{
-		Class:     collector.StatusComplete,
-		FactCount: len(facts),
-	}}
-	if collection.truncated {
-		state = collector.ResultPartial
-		statuses = []collector.Status{{
-			Class:        collector.StatusWarning,
-			Partial:      true,
-			WarningCount: len(collection.incompleteReasonSet()),
-			FactCount:    len(facts),
-		}}
-	}
-	return collector.Result{
-		ProtocolVersion: collector.ProtocolVersionV1Alpha1,
-		State:           state,
-		Claim:           claim,
-		Generation: collector.Generation{
-			ID:            claim.GenerationID,
-			ObservedAt:    observedAt,
-			FreshnessHint: securityAlertFreshnessHint(securityAlertFreshnessInputFor(target, collection)),
-		},
-		Facts:    facts,
-		Statuses: statuses,
-	}
+	return CollectOutcome{
+		Result:   s.result(claim, target.config, collection, observedAt, facts),
+		Warnings: collection.warnings,
+	}, nil
 }
 
 // collectTarget turns the target's first provider read into the merged
@@ -324,10 +332,25 @@ func (s *ClaimedSource) collectTarget(
 	if result.Truncated {
 		s.recordTruncatedRead(target.config, readOperation(target.config))
 	}
+	var collection alertCollection
 	if !target.config.IsOrganizationScope() || !result.Truncated {
-		return singleReadCollection(result), nil
+		collection = singleReadCollection(result)
+	} else {
+		collection, err = s.fanOutOrganization(ctx, target, result)
+		if err != nil {
+			return alertCollection{}, err
+		}
 	}
-	return s.fanOutOrganization(ctx, target, result)
+	collection.stateFilter = DependabotStateFilter(target.config.DependabotStates)
+	collection.warnings = map[string]int{}
+	collection.scanning, err = s.collectScanning(ctx, target, collection.warnings)
+	if err != nil {
+		return alertCollection{}, err
+	}
+	if collection.scanning.truncated() {
+		collection.truncated = true
+	}
+	return collection, nil
 }
 
 func (s *ClaimedSource) fetchTarget(
@@ -350,7 +373,9 @@ func (s *ClaimedSource) fetchTarget(
 	return result, nil
 }
 
-// envelopes assembles one SDK fact per alert of the merged collection.
+// envelopes assembles one SDK fact per alert of the merged collection,
+// skipping (and counting under collection.warnings) any alert whose package
+// cannot be mapped to a supported identity.
 // ctx.ScopeID is always the target's committed generation scope; for org
 // targets ctx.RepositoryID carries the per-repo scope so payload
 // repository_id and stable keys use the canonical per-repository value the
@@ -386,6 +411,14 @@ func (s *ClaimedSource) envelopes(
 			ctx.RepositoryID = repoScopeID
 		}
 		fact, err := NewRepositoryAlertFact(ctx, alert)
+		if reason := skippedAlertReason(err); reason != "" {
+			// One alert whose package has no supported identity (a GitHub
+			// Actions alert, a Maven name without group:artifact) is
+			// skipped under a bounded warning reason; every other alert of
+			// the claim still emits.
+			collection.warnings[reason]++
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -400,7 +433,7 @@ func (s *ClaimedSource) envelopes(
 				fact.Payload["repository_name"] = name
 			}
 		}
-		annotateRepositoryAlertCollectionCoverage(fact.Payload, collection.coverageFor(alert))
+		annotateRepositoryAlertCollectionCoverage(fact.Payload, collection.coverageFor(alert), collection.stateFilter)
 		envs = append(envs, fact)
 	}
 	return envs, nil

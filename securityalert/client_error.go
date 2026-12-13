@@ -135,7 +135,13 @@ func parseGitHubRateLimit(header http.Header) GitHubRateLimitInfo {
 	return info
 }
 
-func nextDependabotAlertsURL(currentEndpoint string, raw string) string {
+// nextGitHubPageURL returns the same-origin rel="next" link of one GitHub
+// listing page, or "" when the stream ended. A next link on another scheme
+// or host is dropped so a hostile Link header can never redirect the
+// credential. pinned query parameters (for example the Dependabot state
+// filter or secret scanning's hide_secret=true) are re-set on the next link,
+// so a provider-supplied link can never widen or drop them.
+func nextGitHubPageURL(currentEndpoint string, raw string, pinned url.Values) string {
 	current, err := url.Parse(currentEndpoint)
 	if err != nil {
 		return ""
@@ -154,7 +160,9 @@ func nextDependabotAlertsURL(currentEndpoint string, raw string) string {
 			continue
 		}
 		query := next.Query()
-		query.Set("state", githubDependabotOpenAlertState)
+		for key, values := range pinned {
+			query[key] = append([]string(nil), values...)
+		}
 		next.RawQuery = query.Encode()
 		return next.String()
 	}
@@ -173,9 +181,9 @@ func readGitHubErrorBody(body io.Reader) (data []byte, ok bool) {
 }
 
 // githubBodySaysAlertsDisabled reports whether a complete JSON error body
-// has a string "message" naming disabled Dependabot alerts. The message text
-// is only compared, never stored or returned.
-func githubBodySaysAlertsDisabled(data []byte) bool {
+// has a string "message" naming one of the disabled-surface phrases. The
+// message text is only compared, never stored or returned.
+func githubBodySaysAlertsDisabled(data []byte, phrases []string) bool {
 	var envelope struct {
 		Message any `json:"message"`
 	}
@@ -183,12 +191,21 @@ func githubBodySaysAlertsDisabled(data []byte) bool {
 		return false
 	}
 	message, ok := envelope.Message.(string)
-	return ok && strings.Contains(strings.ToLower(message), githubAlertsDisabledMessage)
+	if !ok {
+		return false
+	}
+	message = strings.ToLower(message)
+	for _, phrase := range phrases {
+		if strings.Contains(message, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 // markAlertsDisabled records the disabled-surface signal on a complete,
 // rate-limit-free 403 body. Any other shape leaves the failure untouched.
-func (e *GitHubDependabotError) markAlertsDisabled(body []byte, complete bool) {
+func (e *GitHubDependabotError) markAlertsDisabled(body []byte, complete bool, phrases []string) {
 	if e.StatusCode != http.StatusForbidden || !complete {
 		return
 	}
@@ -196,5 +213,5 @@ func (e *GitHubDependabotError) markAlertsDisabled(body []byte, complete bool) {
 		(e.RateLimit.RemainingKnown && e.RateLimit.Remaining == 0) {
 		return
 	}
-	e.AlertsDisabled = githubBodySaysAlertsDisabled(body)
+	e.AlertsDisabled = githubBodySaysAlertsDisabled(body, phrases)
 }

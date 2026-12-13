@@ -2,11 +2,13 @@
 
 Status: pre-release. Please don't rely on it in production yet.
 
-Dependabot already watches your repositories for packages with known flaws. This collector reads those alerts for one repository, or across one organization, and hands Eshu a checked summary of what's currently flagged. It only ever reads GitHub. Dismissing or fixing an alert is still a human's job, in GitHub.
+Dependabot already watches your repositories for packages with known flaws, and code scanning and secret scanning watch the code itself. This collector reads those alerts for one repository, or across one organization, and hands Eshu a checked summary of what's flagged, open or closed. It only ever reads GitHub. Dismissing or fixing an alert is still a human's job, in GitHub.
 
 What you get:
 
-- Dependabot alerts for one allowlisted repository, or fanned out per repository across an organization
+- Dependabot alerts in every state (open, fixed, dismissed, auto-dismissed, or the subset you pick) for one allowlisted repository, or fanned out per repository across an organization with a resumable fan-out window
+- Opt-in GitHub code scanning alerts, and opt-in secret scanning alerts as metadata only: never the secret value, a snippet, or a comment
+- One alert in an unsupported ecosystem (such as GitHub Actions) is skipped with a warning instead of failing the whole read
 - Each alert as one typed fact, with cleaned addresses and a note on how complete the read was
 - A freshness digest on every fact, so Eshu can spot work it has already done
 - Tokens by environment reference or minted fresh by the host, never written into config
@@ -14,10 +16,10 @@ What you get:
 
 ```mermaid
 flowchart LR
-  A["GitHub Dependabot alerts"] --> B["This collector"] --> C["Eshu host"] --> D["Eshu core"]
+  A["GitHub Dependabot, code scanning, and secret scanning alerts"] --> B["This collector"] --> C["Eshu host"] --> D["Eshu core"]
 ```
 
-Reach for it when Eshu needs current Dependabot alert state for repositories you name, read on a schedule Eshu controls. Skip it for code-scanning or secret-scanning alerts, for fixing anything, or as a general GitHub API tool.
+Reach for it when Eshu needs current Dependabot, code scanning, or secret scanning alert state for repositories you name, read on a schedule Eshu controls. Skip it for fixing anything, for reading secret values, or as a general GitHub API tool.
 
 ## How Eshu runs it
 

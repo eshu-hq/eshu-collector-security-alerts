@@ -19,12 +19,18 @@ const (
 	// SourceSystem is the source system name facts carry when the claim does
 	// not name one. Hosted claims carry the activation's source system.
 	SourceSystem = securityalert.CollectorKind
-	// SchemaVersion is the schema version of the emitted
-	// security_alert.repository_alert fact.
+	// SchemaVersion is the schema version every emitted security_alert
+	// fact kind carries.
 	SchemaVersion = securityalert.SchemaVersionV1
 	// FactKindRepositoryAlert identifies one repository-scoped provider
-	// security alert. It is the only kind this producer may emit.
+	// dependency security alert (GitHub Dependabot).
 	FactKindRepositoryAlert = securityalert.KindRepositoryAlert
+	// FactKindCodeScanningAlert identifies one repository-scoped static
+	// analysis alert (GitHub code scanning).
+	FactKindCodeScanningAlert = securityalert.KindCodeScanningAlert
+	// FactKindSecretScanningAlert identifies one repository-scoped,
+	// metadata-only leaked-credential alert (GitHub secret scanning).
+	FactKindSecretScanningAlert = securityalert.KindSecretScanningAlert
 	// ProducerID is the first-party producer identity. Authorization is
 	// host-enforced at emission; the satellite carries no grant material.
 	ProducerID = "dev.eshu.collector.security_alerts"
@@ -33,7 +39,7 @@ const (
 // FactKinds returns every fact kind this collector may emit, in the order the
 // manifest declares them.
 func FactKinds() []string {
-	return []string{FactKindRepositoryAlert}
+	return []string{FactKindRepositoryAlert, FactKindCodeScanningAlert, FactKindSecretScanningAlert}
 }
 
 // Contract returns the SDK fact families this collector may emit.

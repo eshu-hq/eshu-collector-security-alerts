@@ -5,7 +5,6 @@ package securityalert
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,9 +20,15 @@ const (
 	defaultGitHubDependabotVersion = "2022-11-28"
 	githubDependabotOpenAlertState = "open"
 	defaultRepositoryAlertLimit    = 100
-	defaultRepositoryAlertMaxPages = 1
-	maxGitHubErrorBodyBytes        = 4096
-	githubAlertsDisabledMessage    = "dependabot alerts are disabled"
+	// defaultRepositoryAlertMaxPages bounds one listing read when the
+	// target leaves max_pages unset: ten full pages (1000 alerts at the
+	// 100-per-page limit) per endpoint, so a typical repository or
+	// organization reads completely without operator tuning.
+	defaultRepositoryAlertMaxPages = 10
+	// singleAlertPage is the page bound of the one-page convenience read.
+	singleAlertPage             = 1
+	maxGitHubErrorBodyBytes     = 4096
+	githubAlertsDisabledMessage = "dependabot alerts are disabled"
 )
 
 const (
@@ -68,6 +73,10 @@ type GitHubDependabotClientConfig struct {
 	HTTPClient           *http.Client
 	AppAuth              bool
 	TokenProvider        func(ctx context.Context) (string, error)
+	// States selects the Dependabot alert states the listing reads. Empty
+	// selects DefaultDependabotStates; unknown values are dropped here and
+	// rejected earlier by target validation.
+	States []string
 }
 
 // GitHubDependabotClient reads repository-scoped GitHub Dependabot alerts.
@@ -79,6 +88,7 @@ type GitHubDependabotClient struct {
 	httpClient          *http.Client
 	appAuth             bool
 	tokenProvider       func(ctx context.Context) (string, error)
+	stateFilter         string
 }
 
 // NewGitHubDependabotClient builds a GitHub Dependabot alert client. It does
@@ -115,6 +125,7 @@ func NewGitHubDependabotClient(config GitHubDependabotClientConfig) GitHubDepend
 		httpClient:          httpClient,
 		appAuth:             appAuth,
 		tokenProvider:       config.TokenProvider,
+		stateFilter:         DependabotStateFilter(config.States),
 	}
 }
 
@@ -124,7 +135,7 @@ func (c GitHubDependabotClient) ListRepositoryAlerts(
 	ctx context.Context,
 	repository string,
 ) ([]GitHubDependabotAlert, error) {
-	result, err := c.ListRepositoryAlertsPages(ctx, repository, defaultRepositoryAlertMaxPages)
+	result, err := c.ListRepositoryAlertsPages(ctx, repository, singleAlertPage)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +176,7 @@ func (c GitHubDependabotClient) ListRepositoryAlertsPages(
 // organization via GET /orgs/{org}/dependabot/alerts. Each returned alert
 // carries its source repository so callers can fan out per-repository facts.
 // Pagination, rate-limit metadata, cross-host link rejection, and the
-// state=open filter behave identically to the per-repository path.
+// configured state filter behave identically to the per-repository path.
 func (c GitHubDependabotClient) ListOrganizationAlertsPages(
 	ctx context.Context,
 	organization string,
@@ -199,117 +210,30 @@ func (c GitHubDependabotClient) paginateAlerts(
 	maxPages int,
 	operation string,
 ) (GitHubDependabotAlertResult, error) {
-	if maxPages <= 0 {
-		maxPages = defaultRepositoryAlertMaxPages
-	}
-	token, err := c.resolveToken(ctx, operation)
+	page, err := paginateGitHub[GitHubDependabotAlert](ctx, c, firstURL, maxPages, c.dependabotPageSpec(operation))
 	if err != nil {
 		return GitHubDependabotAlertResult{}, err
 	}
-	var out GitHubDependabotAlertResult
-	nextURL := firstURL
-	for page := 1; page <= maxPages; page++ {
-		alerts, rateLimit, next, pageTruncated, err := c.listAlertsPage(ctx, nextURL, operation, token)
-		out.RateLimit = rateLimit
-		if err != nil {
-			return GitHubDependabotAlertResult{}, err
-		}
-		if pageTruncated {
-			out.Truncated = true
-		}
-		out.Alerts = append(out.Alerts, alerts...)
-		out.PagesFetched++
-		nextURL = next
-		if nextURL == "" {
-			break
-		}
-		if page == maxPages {
-			out.Truncated = true
-		}
-	}
-	if len(out.Alerts) > c.repositoryLimit*maxPages {
-		out.Alerts = out.Alerts[:c.repositoryLimit*maxPages]
-		out.Truncated = true
-	}
-	out.ObservedAt = time.Now().UTC()
-	return out, nil
+	return GitHubDependabotAlertResult{
+		Alerts:       page.items,
+		PagesFetched: page.pagesFetched,
+		Truncated:    page.truncated,
+		ObservedAt:   time.Now().UTC(),
+		RateLimit:    page.rateLimit,
+	}, nil
 }
 
-func (c GitHubDependabotClient) listAlertsPage(
-	ctx context.Context,
-	endpoint string,
-	operation string,
-	token string,
-) ([]GitHubDependabotAlert, GitHubRateLimitInfo, string, bool, error) {
-	endpoint = strings.TrimSpace(endpoint)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, GitHubRateLimitInfo{}, "", false, GitHubDependabotError{
-			Message:   "build github dependabot request",
-			Operation: operation,
-			Cause:     err,
-		}
+// dependabotPageSpec describes the Dependabot listing endpoints: the state
+// filter is pinned on every next link, and a 403 naming disabled Dependabot
+// alerts classifies as a disabled surface.
+func (c GitHubDependabotClient) dependabotPageSpec(operation string) githubPageSpec {
+	return githubPageSpec{
+		operation:       operation,
+		fetchMessage:    "fetch github dependabot alerts",
+		decodeMessage:   "decode github dependabot alerts",
+		pinned:          url.Values{"state": []string{c.stateFilter}},
+		disabledPhrases: []string{githubAlertsDisabledMessage},
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-GitHub-Api-Version", defaultGitHubDependabotVersion)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, GitHubRateLimitInfo{}, "", false, GitHubDependabotError{
-			Message:   "fetch github dependabot alerts",
-			Operation: operation,
-			Cause: transport.HTTPError{
-				Provider: ProviderGitHubDependabot,
-				Message:  "request failed",
-				Cause:    err,
-			},
-		}
-	}
-	defer func() { _ = resp.Body.Close() }()
-	rateLimit := parseGitHubRateLimit(resp.Header)
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		errorBody, bodyComplete := readGitHubErrorBody(resp.Body)
-		httpErr := transport.HTTPError{
-			Provider:   ProviderGitHubDependabot,
-			StatusCode: resp.StatusCode,
-			Message:    http.StatusText(resp.StatusCode),
-			RetryAfter: rateLimit.RetryAfter,
-		}
-		failure := GitHubDependabotError{
-			StatusCode: resp.StatusCode,
-			Message:    "fetch github dependabot alerts",
-			RateLimit:  rateLimit,
-			Operation:  operation,
-			Cause:      httpErr,
-		}
-		failure.markAlertsDisabled(errorBody, bodyComplete)
-		// An alert-read 401 under GitHub App auth is an expired hourly
-		// installation token, not a revoked credential: it stays retryable
-		// so the next claim mints fresh, deliberately unlike the static
-		// 401 which denies terminally until the operator rotates the PAT.
-		if resp.StatusCode == http.StatusUnauthorized && c.appAuth &&
-			failure.FailureClass() == GitHubDependabotFailureAuthDenied {
-			failure.FailureClassOverride = GitHubDependabotFailureRetryable
-		}
-		return nil, rateLimit, "", false, failure
-	}
-	var alerts []GitHubDependabotAlert
-	if err := json.NewDecoder(resp.Body).Decode(&alerts); err != nil {
-		return nil, rateLimit, "", false, GitHubDependabotError{
-			Message:   "decode github dependabot alerts",
-			Operation: operation,
-			Cause:     err,
-		}
-	}
-	// A page larger than the bound drops provider alerts: the page is
-	// truncated, and paginateAlerts carries that onto the result so the
-	// host never mistakes the clamped page for a complete read.
-	if len(alerts) > c.repositoryLimit {
-		alerts = alerts[:c.repositoryLimit]
-		return alerts, rateLimit, nextDependabotAlertsURL(endpoint, resp.Header.Get("Link")), true, nil
-	}
-	return alerts, rateLimit, nextDependabotAlertsURL(endpoint, resp.Header.Get("Link")), false, nil
 }
 
 func (c GitHubDependabotClient) repositoryAlertsURL(repository string) (string, error) {
@@ -325,7 +249,7 @@ func (c GitHubDependabotClient) repositoryAlertsURL(repository string) (string, 
 		url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/dependabot/alerts"
 	query := parsed.Query()
 	query.Set("per_page", fmt.Sprint(c.repositoryLimit))
-	query.Set("state", githubDependabotOpenAlertState)
+	query.Set("state", c.stateFilter)
 	parsed.RawQuery = query.Encode()
 	return parsed.String(), nil
 }
@@ -339,7 +263,7 @@ func (c GitHubDependabotClient) organizationAlertsURL(organization string) (stri
 		url.PathEscape(organization) + "/dependabot/alerts"
 	query := parsed.Query()
 	query.Set("per_page", fmt.Sprint(c.repositoryLimit))
-	query.Set("state", githubDependabotOpenAlertState)
+	query.Set("state", c.stateFilter)
 	parsed.RawQuery = query.Encode()
 	return parsed.String(), nil
 }
