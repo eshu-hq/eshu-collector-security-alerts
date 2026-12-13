@@ -424,7 +424,7 @@ func securityAlertFreshnessInputFor(target TargetConfig, collection alertCollect
 		targetSetHash:      targetSetHashFor(target, collection),
 		orgWindowTruncated: collection.orgWindowTruncated,
 		stateFilter:        collection.stateFilter,
-		scanning:           scanningFreshness(collection.scanning),
+		scanning:           scanningFreshness(target, collection.scanning),
 	}
 }
 

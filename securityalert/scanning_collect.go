@@ -192,6 +192,10 @@ func (s *ClaimedSource) scanningContext(
 	collection alertCollection,
 	repository GitHubDependabotRepository,
 ) (EnvelopeContext, bool) {
+	fullName, ok := scanningRepository(target, repository)
+	if !ok {
+		return EnvelopeContext{}, false
+	}
 	ctx := EnvelopeContext{
 		ScopeID:             target.ScopeID,
 		GenerationID:        claim.GenerationID,
@@ -199,15 +203,25 @@ func (s *ClaimedSource) scanningContext(
 		ObservedAt:          collection.observedAt,
 		SourceURI:           target.SourceURI,
 	}
-	if !target.IsOrganizationScope() {
-		return ctx, true
+	if target.IsOrganizationScope() {
+		ctx.RepositoryID = "security-alert:github:" + fullName
 	}
-	fullName := normalizeRepositoryObjectFullName(repository)
-	if fullName == "" || !target.RepositoryAllowed(fullName) {
-		return EnvelopeContext{}, false
-	}
-	ctx.RepositoryID = "security-alert:github:" + fullName
 	return ctx, true
+}
+
+// scanningRepository resolves the repository full name of one scanning alert
+// against the target's collection boundary. Repository targets accept every
+// alert from their repository endpoint; org targets require a resolved
+// repository allowed by the target boundary.
+func scanningRepository(target TargetConfig, repository GitHubDependabotRepository) (string, bool) {
+	fullName := normalizeRepositoryObjectFullName(repository)
+	if !target.IsOrganizationScope() {
+		return fullName, true
+	}
+	if fullName == "" || !target.RepositoryAllowed(fullName) {
+		return "", false
+	}
+	return fullName, true
 }
 
 // scanningFreshnessSnapshot is the provider truth one scanning alert
@@ -224,8 +238,9 @@ type scanningFreshnessSnapshot struct {
 
 // scanningFreshness returns the digest sections of the enabled scanning
 // surfaces, or nil when none is enabled, so a Dependabot-only target keeps
-// its digest unchanged.
-func scanningFreshness(scanning scanningCollection) map[string]any {
+// its digest unchanged. Org alerts outside the target's collection boundary
+// are excluded so the digest matches scanningContext.
+func scanningFreshness(target TargetConfig, scanning scanningCollection) map[string]any {
 	if !scanning.codeEnabled && !scanning.secretEnabled {
 		return nil
 	}
@@ -233,9 +248,13 @@ func scanningFreshness(scanning scanningCollection) map[string]any {
 	if scanning.codeEnabled {
 		snapshots := make([]scanningFreshnessSnapshot, 0, len(scanning.code))
 		for _, alert := range scanning.code {
+			repository, ok := scanningRepository(target, alert.Repository)
+			if !ok {
+				continue
+			}
 			location := alert.MostRecentInstance.Location
 			snapshots = append(snapshots, scanningFreshnessSnapshot{
-				Repository: normalizeRepositoryObjectFullName(alert.Repository),
+				Repository: repository,
 				Number:     alert.Number,
 				State:      strings.TrimSpace(alert.State),
 				Detail:     strings.TrimSpace(alert.Rule.ID) + "|" + strings.TrimSpace(alert.DismissedReason),
@@ -250,12 +269,16 @@ func scanningFreshness(scanning scanningCollection) map[string]any {
 	if scanning.secretEnabled {
 		snapshots := make([]scanningFreshnessSnapshot, 0, len(scanning.secret))
 		for _, alert := range scanning.secret {
+			repository, ok := scanningRepository(target, alert.Repository)
+			if !ok {
+				continue
+			}
 			location := ""
 			if alert.FirstLocationDetected != nil {
 				location = strings.TrimSpace(alert.FirstLocationDetected.Path) + "|" + strings.TrimSpace(alert.FirstLocationDetected.CommitSHA)
 			}
 			snapshots = append(snapshots, scanningFreshnessSnapshot{
-				Repository: normalizeRepositoryObjectFullName(alert.Repository),
+				Repository: repository,
 				Number:     alert.Number,
 				State:      strings.TrimSpace(alert.State),
 				Detail:     strings.TrimSpace(alert.SecretType) + "|" + strings.TrimSpace(alert.Resolution) + "|" + strings.TrimSpace(alert.Validity),

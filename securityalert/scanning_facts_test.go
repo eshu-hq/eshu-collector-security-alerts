@@ -369,23 +369,110 @@ func TestNewClaimedSourceRejectsScanningWithoutScanningClient(t *testing.T) {
 func TestScanningFreshnessChangesDigestOnlyWhenEnabled(t *testing.T) {
 	t.Parallel()
 
-	if got := scanningFreshness(scanningCollection{}); got != nil {
+	target := TargetConfig{Scope: TargetScopeRepository}
+	if got := scanningFreshness(target, scanningCollection{}); got != nil {
 		t.Fatalf("scanningFreshness(disabled) = %v, want nil so dependabot-only digests stay unchanged", got)
 	}
 	base := securityAlertFreshnessInput{stateFilter: "open"}
 	withSecret := base
-	withSecret.scanning = scanningFreshness(scanningCollection{
+	repoScoped := secretScanningFixture("example-org/repo-a", 1)
+	repoScoped.Repository = GitHubDependabotRepository{}
+	withSecret.scanning = scanningFreshness(target, scanningCollection{
 		secretEnabled: true,
-		secret:        []GitHubSecretScanningAlert{secretScanningFixture("example-org/repo-a", 1)},
+		secret:        []GitHubSecretScanningAlert{repoScoped},
 	})
 	if securityAlertFreshnessHint(base) == securityAlertFreshnessHint(withSecret) {
 		t.Error("digest unchanged by a secret scanning alert, want a new generation")
 	}
 	resolved := withSecret
-	changed := secretScanningFixture("example-org/repo-a", 1)
+	changed := repoScoped
 	changed.Resolution = "false_positive"
-	resolved.scanning = scanningFreshness(scanningCollection{secretEnabled: true, secret: []GitHubSecretScanningAlert{changed}})
+	resolved.scanning = scanningFreshness(target, scanningCollection{secretEnabled: true, secret: []GitHubSecretScanningAlert{changed}})
 	if securityAlertFreshnessHint(withSecret) == securityAlertFreshnessHint(resolved) {
 		t.Error("digest unchanged by a resolution change, want a new generation")
+	}
+}
+
+func TestScanningFreshnessExcludesDisallowedOrgRepositories(t *testing.T) {
+	t.Parallel()
+
+	target := scanningOrgTarget()
+	target.EnumerateOrgRepositories = false
+	target.AllowedRepositories = []string{"example-org/repo-a"}
+
+	collectWith := func(t *testing.T, code []GitHubCodeScanningAlert, secret []GitHubSecretScanningAlert) collector.Result {
+		t.Helper()
+		source, err := NewClaimedSource(SourceConfig{
+			CollectorInstanceID: "security-alert-primary",
+			Targets:             []TargetConfig{target},
+			ClientFactory: func(TargetConfig) (RepositoryAlertClient, error) {
+				return scanningStub{
+					orgWindowStub: orgWindowStub{alerts: []GitHubDependabotAlert{enumerateFixtureAlert("example-org/repo-a", 1)}},
+					code:          GitHubCodeScanningAlertResult{Alerts: code, PagesFetched: 1},
+					secret:        GitHubSecretScanningAlertResult{Alerts: secret, PagesFetched: 1},
+				}, nil
+			},
+			Now: func() time.Time { return time.Date(2026, 5, 16, 11, 0, 0, 0, time.UTC) },
+		})
+		if err != nil {
+			t.Fatalf("NewClaimedSource() error = %v", err)
+		}
+		result, err := source.Collect(context.Background(), collectOrgTestClaim())
+		if err != nil {
+			t.Fatalf("Collect() error = %v", err)
+		}
+		return result
+	}
+
+	allowedCode := codeScanningFixture("example-org/repo-a", 2)
+	allowedSecret := secretScanningFixture("example-org/repo-a", 3)
+	baseline := collectWith(t, []GitHubCodeScanningAlert{allowedCode}, []GitHubSecretScanningAlert{allowedSecret})
+
+	missingRepoCode := codeScanningFixture("example-org/repo-a", 4)
+	missingRepoCode.Repository = GitHubDependabotRepository{}
+	missingRepoSecret := secretScanningFixture("example-org/repo-a", 5)
+	missingRepoSecret.Repository = GitHubDependabotRepository{}
+
+	for _, tc := range []struct {
+		name   string
+		code   []GitHubCodeScanningAlert
+		secret []GitHubSecretScanningAlert
+	}{
+		{
+			name:   "excluded org code scanning alert",
+			code:   []GitHubCodeScanningAlert{allowedCode, codeScanningFixture("example-org/repo-excluded", 20)},
+			secret: []GitHubSecretScanningAlert{allowedSecret},
+		},
+		{
+			name:   "excluded org secret scanning alert",
+			code:   []GitHubCodeScanningAlert{allowedCode},
+			secret: []GitHubSecretScanningAlert{allowedSecret, secretScanningFixture("example-org/repo-excluded", 30)},
+		},
+		{
+			name: "excluded cross-owner and unresolved-repository alerts",
+			code: []GitHubCodeScanningAlert{
+				allowedCode,
+				codeScanningFixture("example-org/repo-excluded", 20),
+				codeScanningFixture("other-org/elsewhere", 21),
+				missingRepoCode,
+			},
+			secret: []GitHubSecretScanningAlert{
+				allowedSecret,
+				secretScanningFixture("example-org/repo-excluded", 30),
+				secretScanningFixture("other-org/elsewhere", 31),
+				missingRepoSecret,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := collectWith(t, tc.code, tc.secret)
+			if len(got.Facts) != len(baseline.Facts) {
+				t.Fatalf("len(Facts) = %d, want %d", len(got.Facts), len(baseline.Facts))
+			}
+			if got.Generation.FreshnessHint != baseline.Generation.FreshnessHint {
+				t.Errorf("FreshnessHint = %q, want %q (excluded repository alerts must not change digest)", got.Generation.FreshnessHint, baseline.Generation.FreshnessHint)
+			}
+		})
 	}
 }
