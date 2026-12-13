@@ -4,6 +4,7 @@
 package securityalert
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -152,6 +153,49 @@ func validateEnvelopeContext(ctx EnvelopeContext) error {
 	return nil
 }
 
+// Skipped-alert warning reasons. An alert whose package cannot be mapped to
+// a supported package identity is skipped individually and reported under
+// one of these bounded reason codes; the rest of the claim still emits.
+const (
+	// warningUnsupportedPackageEcosystem marks a Dependabot alert in an
+	// ecosystem this producer has no package identity for (for example
+	// GitHub Actions, reported as "actions").
+	warningUnsupportedPackageEcosystem = "unsupported_package_ecosystem"
+	// warningInvalidPackageIdentity marks a Dependabot alert whose package
+	// name does not satisfy its ecosystem's identity rules (for example a
+	// Maven coordinate without a group:artifact separator).
+	warningInvalidPackageIdentity = "invalid_package_identity"
+)
+
+// skippedAlertError marks one provider alert that cannot become a fact (a
+// Dependabot package with no supported identity, a scanning alert missing
+// its required field). It is a per-alert condition: envelope assembly skips
+// that alert under a bounded warning reason instead of failing the whole
+// claim.
+type skippedAlertError struct {
+	reason string
+	cause  error
+}
+
+func (e *skippedAlertError) Error() string {
+	if e.cause == nil {
+		return "provider alert skipped: " + e.reason
+	}
+	return "provider alert skipped: " + e.reason + ": " + e.cause.Error()
+}
+
+func (e *skippedAlertError) Unwrap() error { return e.cause }
+
+// skippedAlertReason reports the bounded warning reason when err marks a
+// per-alert skip, or "" for any other error.
+func skippedAlertReason(err error) string {
+	var unsupported *skippedAlertError
+	if errors.As(err, &unsupported) {
+		return unsupported.reason
+	}
+	return ""
+}
+
 func packageIdentityFromDependabot(alert GitHubDependabotAlert) (Identity, error) {
 	pkg := alert.Dependency.Package
 	if strings.TrimSpace(pkg.Name) == "" {
@@ -159,7 +203,10 @@ func packageIdentityFromDependabot(alert GitHubDependabotAlert) (Identity, error
 	}
 	ecosystem := NormalizeEcosystem(Ecosystem(pkg.Ecosystem))
 	if ecosystem == "" {
-		return Identity{}, fmt.Errorf("github dependabot package ecosystem %q is unsupported", pkg.Ecosystem)
+		return Identity{}, &skippedAlertError{
+			reason: warningUnsupportedPackageEcosystem,
+			cause:  fmt.Errorf("github dependabot package ecosystem %q is unsupported", pkg.Ecosystem),
+		}
 	}
 	name := strings.TrimSpace(pkg.Name)
 	namespace := ""
@@ -173,7 +220,10 @@ func packageIdentityFromDependabot(alert GitHubDependabotAlert) (Identity, error
 		Namespace: namespace,
 	})
 	if err != nil {
-		return Identity{}, fmt.Errorf("normalize github dependabot package: %w", err)
+		return Identity{}, &skippedAlertError{
+			reason: warningInvalidPackageIdentity,
+			cause:  fmt.Errorf("normalize github dependabot package: %w", err),
+		}
 	}
 	return identity, nil
 }

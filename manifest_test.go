@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
 
 // manifestFacts is the subset of manifest.yaml this repository asserts: the
@@ -205,8 +207,8 @@ func isPlaceholderImage(image string) bool {
 
 // TestManifestMatchesContract proves the component manifest matches the
 // collector contract: the task-pinned id, the SDK protocol, digest-pinned
-// placeholder artifacts, and exactly the emitted security_alert kind at 1.0.0
-// reported.
+// placeholder artifacts, and exactly the three emitted security_alert kinds
+// (repository, code scanning, secret scanning) at 1.0.0 reported.
 func TestManifestMatchesContract(t *testing.T) {
 	t.Parallel()
 
@@ -223,8 +225,8 @@ func TestManifestMatchesContract(t *testing.T) {
 	if manifest.id != "dev.eshu.collector.security_alerts" {
 		t.Fatalf("metadata.id = %q, want the task-pinned dev.eshu.collector.security_alerts", manifest.id)
 	}
-	if manifest.version != "0.1.3" {
-		t.Fatalf("metadata.version = %q, want 0.1.3", manifest.version)
+	if manifest.version != "0.2.0" {
+		t.Fatalf("metadata.version = %q, want 0.2.0", manifest.version)
 	}
 	if manifest.sdkProtocol != "collector-sdk/v1alpha1" {
 		t.Fatalf("sdkProtocol = %q, want collector-sdk/v1alpha1", manifest.sdkProtocol)
@@ -262,7 +264,15 @@ func TestManifestMatchesContract(t *testing.T) {
 			t.Fatalf("kind %q confidence=%v, want [reported]", kind, confidence)
 		}
 	}
-	if len(FactKinds()) != 1 || FactKinds()[0] != "security_alert.repository_alert" {
-		t.Fatalf("FactKinds() = %v, want exactly [security_alert.repository_alert]", FactKinds())
+	wantFactKinds := []string{
+		"security_alert.repository_alert",
+		"security_alert.code_scanning_alert",
+		"security_alert.secret_scanning_alert",
+	}
+	if !reflect.DeepEqual(FactKinds(), wantFactKinds) {
+		t.Fatalf("FactKinds() = %v, want exactly %v", FactKinds(), wantFactKinds)
+	}
+	if !reflect.DeepEqual(FactKinds(), securityalert.EmittedKinds()) {
+		t.Fatalf("FactKinds() = %v, producer EmittedKinds() = %v", FactKinds(), securityalert.EmittedKinds())
 	}
 }

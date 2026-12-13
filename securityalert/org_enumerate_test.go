@@ -266,6 +266,9 @@ func TestEnumerateOrgFanoutCapSkipsPastCapWithWarning(t *testing.T) {
 	recorder := &enumerateOutcomeMetrics{}
 	target := enumerateOrgTarget()
 	target.MaxFanoutRepositories = 1
+	// Pin the clock to the period whose fan-out window is the first
+	// repository, so the cap assertions below are deterministic.
+	now := firstWindowTime(t, target.ScopeID, 3, 1)
 	source, err := NewClaimedSource(SourceConfig{
 		CollectorInstanceID: "security-alert-primary",
 		Targets:             []TargetConfig{target},
@@ -273,6 +276,7 @@ func TestEnumerateOrgFanoutCapSkipsPastCapWithWarning(t *testing.T) {
 			return stub, nil
 		},
 		Metrics: recorder,
+		Now:     func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatalf("NewClaimedSource() error = %v, want nil", err)

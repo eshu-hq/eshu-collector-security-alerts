@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
@@ -43,6 +44,22 @@ type targetJSON struct {
 	// org claim issues after a truncated org read. Zero selects the
 	// default (100); values above the satellite limit fail closed.
 	MaxFanoutRepositories int `json:"max_fanout_repositories"`
+	// FanoutRotationSeconds is how long one org fan-out window stays
+	// current when the fan-out set exceeds max_fanout_repositories. Zero
+	// selects 3600; set it to the claim cadence so each claim resumes at
+	// the next window. Allowed range: 60 to 604800.
+	FanoutRotationSeconds int `json:"fanout_rotation_seconds"`
+	// DependabotStates selects the Dependabot alert states collected:
+	// any of open, fixed, dismissed, auto_dismissed. Empty selects all
+	// four; an unknown state fails closed.
+	DependabotStates []string `json:"dependabot_states"`
+	// CodeScanningAlerts opts the target into GitHub code scanning
+	// collection. The credential needs code scanning read access.
+	CodeScanningAlerts bool `json:"code_scanning_alerts"`
+	// SecretScanningAlerts opts the target into metadata-only GitHub
+	// secret scanning collection. The credential needs secret scanning
+	// read access; raw secret values are never requested or emitted.
+	SecretScanningAlerts bool `json:"secret_scanning_alerts"`
 }
 
 // limitsJSON is the shared host-level limits stanza. It carries no
@@ -263,22 +280,10 @@ func mapTarget(target targetJSON, getenv func(string) string, host hostAppToken,
 		if token == "" {
 			return securityalert.TargetConfig{}, fmt.Errorf("token_env %s did not resolve a credential", tokenEnv)
 		}
-		return securityalert.TargetConfig{
-			Provider:                 strings.TrimSpace(target.Provider),
-			Scope:                    strings.TrimSpace(target.Scope),
-			ScopeID:                  strings.TrimSpace(target.ScopeID),
-			Repository:               strings.Trim(target.Repository, "/"),
-			Organization:             strings.Trim(target.Organization, "/"),
-			Token:                    token,
-			AuthMode:                 securityalert.AuthModeTokenEnv,
-			AllowedRepositories:      cleanStrings(target.AllowedRepositories),
-			APIBaseURL:               strings.TrimRight(strings.TrimSpace(target.APIBaseURL), "/"),
-			RepositoryAlertLimit:     target.RepositoryAlertLimit,
-			MaxPages:                 target.MaxPages,
-			SourceURI:                strings.TrimSpace(firstNonBlank(target.SourceURI, target.APIBaseURL)),
-			EnumerateOrgRepositories: target.EnumerateOrganizationRepositories,
-			MaxFanoutRepositories:    target.MaxFanoutRepositories,
-		}, nil
+		mapped := baseTarget(target)
+		mapped.Token = token
+		mapped.AuthMode = securityalert.AuthModeTokenEnv
+		return mapped, nil
 	case securityalert.AuthModeHostMinted:
 		if strings.TrimSpace(target.TokenEnv) != "" ||
 			strings.TrimSpace(target.GitHubAppIDEnv) != "" ||
@@ -292,27 +297,52 @@ func mapTarget(target targetJSON, getenv func(string) string, host hostAppToken,
 		if scope := strings.TrimSpace(claimScopeID); scope == "" || host.ScopeID != scope {
 			return securityalert.TargetConfig{}, &configError{reason: reasonHostTokenMismatch, msg: "host_github_app_token is not scoped to the claim scope"}
 		}
-		return securityalert.TargetConfig{
-			Provider:                 strings.TrimSpace(target.Provider),
-			Scope:                    strings.TrimSpace(target.Scope),
-			ScopeID:                  strings.TrimSpace(target.ScopeID),
-			Repository:               strings.Trim(target.Repository, "/"),
-			Organization:             strings.Trim(target.Organization, "/"),
-			Token:                    host.Token,
-			AuthMode:                 securityalert.AuthModeHostMinted,
-			AllowedRepositories:      cleanStrings(target.AllowedRepositories),
-			APIBaseURL:               strings.TrimRight(strings.TrimSpace(target.APIBaseURL), "/"),
-			RepositoryAlertLimit:     target.RepositoryAlertLimit,
-			MaxPages:                 target.MaxPages,
-			SourceURI:                strings.TrimSpace(firstNonBlank(target.SourceURI, target.APIBaseURL)),
-			EnumerateOrgRepositories: target.EnumerateOrganizationRepositories,
-			MaxFanoutRepositories:    target.MaxFanoutRepositories,
-		}, nil
+		mapped := baseTarget(target)
+		mapped.Token = host.Token
+		mapped.AuthMode = securityalert.AuthModeHostMinted
+		return mapped, nil
 	case securityalert.AuthModeGitHubApp:
 		return securityalert.TargetConfig{}, fmt.Errorf("auth_mode %q is not served over stdio: installation-token minting is host-owned and no mint callback crosses the request boundary", securityalert.AuthModeGitHubApp)
 	default:
 		return securityalert.TargetConfig{}, fmt.Errorf("unsupported security alert auth_mode %q", strings.TrimSpace(target.AuthMode))
 	}
+}
+
+// baseTarget maps the credential-independent fields of one configured
+// target. The caller sets the credential and auth mode.
+func baseTarget(target targetJSON) securityalert.TargetConfig {
+	return securityalert.TargetConfig{
+		Provider:                 strings.TrimSpace(target.Provider),
+		Scope:                    strings.TrimSpace(target.Scope),
+		ScopeID:                  strings.TrimSpace(target.ScopeID),
+		Repository:               strings.Trim(target.Repository, "/"),
+		Organization:             strings.Trim(target.Organization, "/"),
+		AllowedRepositories:      cleanStrings(target.AllowedRepositories),
+		APIBaseURL:               strings.TrimRight(strings.TrimSpace(target.APIBaseURL), "/"),
+		RepositoryAlertLimit:     target.RepositoryAlertLimit,
+		MaxPages:                 target.MaxPages,
+		SourceURI:                strings.TrimSpace(firstNonBlank(target.SourceURI, target.APIBaseURL)),
+		EnumerateOrgRepositories: target.EnumerateOrganizationRepositories,
+		MaxFanoutRepositories:    target.MaxFanoutRepositories,
+		FanoutRotation:           fanoutRotation(target.FanoutRotationSeconds),
+		DependabotStates:         cleanStrings(target.DependabotStates),
+		CodeScanningAlerts:       target.CodeScanningAlerts,
+		SecretScanningAlerts:     target.SecretScanningAlerts,
+	}
+}
+
+// maxFanoutRotationSeconds caps the seconds value before it is converted
+// to a duration, so an absurd configured value fails range validation
+// instead of overflowing into an accepted one.
+const maxFanoutRotationSeconds = 7 * 24 * 60 * 60
+
+// fanoutRotation converts the configured seconds to a duration. Values past
+// the satellite limit map just past it, so validation rejects them.
+func fanoutRotation(seconds int) time.Duration {
+	if seconds > maxFanoutRotationSeconds {
+		seconds = maxFanoutRotationSeconds + 1
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 func cleanStrings(values []string) []string {

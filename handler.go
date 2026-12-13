@@ -76,9 +76,10 @@ func (h Handler) Handle(ctx context.Context, request Request) sdk.Result {
 		h.logConfigLine(claim, reason, configFailureCount(err))
 		return terminalResult(claim, started, FailureInvalidConfig, reason)
 	}
-	result, err := source.Collect(ctx, claim)
+	outcome, err := source.CollectWithWarnings(ctx, claim)
 	if err == nil {
-		return result
+		h.logWarnings(claim, outcome.Warnings)
+		return outcome.Result
 	}
 	var providerFailure transport.ProviderFailure
 	if errors.As(err, &providerFailure) {
@@ -105,6 +106,28 @@ func (h Handler) logLine(claim sdk.Claim, class, operation, reason string) {
 // offending entries a counted reason such as target_scope_mismatch carries.
 func (h Handler) logConfigLine(claim sdk.Claim, reason string, count int) {
 	h.writeLine(claim, FailureInvalidConfig, "", reason, count)
+}
+
+// logWarnings writes one bounded diagnostic line for a successful claim
+// that skipped alerts or found a scanning surface unavailable: the claim
+// identity plus the closed warning reason codes and their counts. It never
+// carries a repository, package, URL, credential, or provider value.
+func (h Handler) logWarnings(claim sdk.Claim, warnings map[string]int) {
+	if h.Log == nil || len(warnings) == 0 {
+		return
+	}
+	entry := map[string]any{
+		"component_id": claim.ComponentID,
+		"instance_id":  claim.InstanceID,
+		"scope_id":     claim.Scope.ID,
+		"work_item_id": claim.WorkItemID,
+		"warnings":     warnings,
+	}
+	line, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	_, _ = h.Log.Write(append(line, '\n'))
 }
 
 func (h Handler) writeLine(claim sdk.Claim, class, operation, reason string, count int) {

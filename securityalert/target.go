@@ -27,6 +27,7 @@ func defaultClientFactory(target TargetConfig) (RepositoryAlertClient, error) {
 		RepositoryAlertLimit: target.RepositoryAlertLimit,
 		AppAuth:              target.AuthMode == AuthModeGitHubApp || target.AuthMode == AuthModeHostMinted,
 		TokenProvider:        target.TokenProvider,
+		States:               target.DependabotStates,
 	}
 	if target.IsOrganizationScope() && target.EnumerateOrgRepositories {
 		// Allowlist-free org targets carry an empty (or partial) static
@@ -198,13 +199,24 @@ func validateTarget(target TargetConfig) (TargetConfig, error) {
 		return TargetConfig{}, fmt.Errorf("repository_alert_limit must be between 0 and 100")
 	}
 	if target.MaxPages <= 0 {
-		target.MaxPages = 1
+		target.MaxPages = defaultRepositoryAlertMaxPages
 	}
 	if target.MaxPages > 100 {
 		return TargetConfig{}, fmt.Errorf("max_pages must be between 1 and 100")
 	}
 	if target.MaxFanoutRepositories < 0 || target.MaxFanoutRepositories > maxFanoutRepositoriesLimit {
 		return TargetConfig{}, fmt.Errorf("max_fanout_repositories must be between 0 and %d", maxFanoutRepositoriesLimit)
+	}
+	states, err := NormalizeDependabotStates(target.DependabotStates)
+	if err != nil {
+		return TargetConfig{}, fmt.Errorf("dependabot_states: %w", err)
+	}
+	target.DependabotStates = states
+	if target.FanoutRotation == 0 {
+		target.FanoutRotation = defaultFanoutRotation
+	}
+	if target.FanoutRotation < minFanoutRotation || target.FanoutRotation > maxFanoutRotation {
+		return TargetConfig{}, fmt.Errorf("fanout_rotation must be between %s and %s", minFanoutRotation, maxFanoutRotation)
 	}
 	if target.APIBaseURL != "" {
 		if _, err := transport.ParseBaseURL("github dependabot", target.APIBaseURL); err != nil {
@@ -235,10 +247,16 @@ func organizationAlertFullName(alert GitHubDependabotAlert) string {
 // organization alert, used to populate the repository_name payload field
 // that the per-repository path leaves for the host to derive.
 func organizationAlertRepositoryName(alert GitHubDependabotAlert) string {
-	if name := strings.TrimSpace(alert.Repository.Name); name != "" {
+	return repositoryObjectName(alert.Repository)
+}
+
+// repositoryObjectName returns the short repository name of a provider
+// repository object, or "" when it cannot be resolved.
+func repositoryObjectName(repository GitHubDependabotRepository) string {
+	if name := strings.TrimSpace(repository.Name); name != "" {
 		return name
 	}
-	fullName := normalizeOrganizationAlertRepositoryFullName(alert)
+	fullName := normalizeRepositoryObjectFullName(repository)
 	if slash := strings.LastIndex(fullName, "/"); slash >= 0 && slash+1 < len(fullName) {
 		return fullName[slash+1:]
 	}
@@ -246,15 +264,21 @@ func organizationAlertRepositoryName(alert GitHubDependabotAlert) string {
 }
 
 func normalizeOrganizationAlertRepositoryFullName(alert GitHubDependabotAlert) string {
-	fullName := strings.ToLower(strings.Trim(strings.TrimSpace(alert.Repository.FullName), "/"))
+	return normalizeRepositoryObjectFullName(alert.Repository)
+}
+
+// normalizeRepositoryObjectFullName returns the lowercase "owner/repo" of a
+// provider repository object, or "" when it cannot be resolved.
+func normalizeRepositoryObjectFullName(repository GitHubDependabotRepository) string {
+	fullName := strings.ToLower(strings.Trim(strings.TrimSpace(repository.FullName), "/"))
 	if fullName != "" {
 		if strings.Count(fullName, "/") == 1 {
 			return fullName
 		}
 		return ""
 	}
-	owner := strings.ToLower(strings.TrimSpace(alert.Repository.Owner.Login))
-	name := strings.ToLower(strings.TrimSpace(alert.Repository.Name))
+	owner := strings.ToLower(strings.TrimSpace(repository.Owner.Login))
+	name := strings.ToLower(strings.TrimSpace(repository.Name))
 	if owner == "" || name == "" {
 		return ""
 	}
@@ -399,6 +423,8 @@ func securityAlertFreshnessInputFor(target TargetConfig, collection alertCollect
 		fanoutOutcomes:     collection.fanoutOutcomes,
 		targetSetHash:      targetSetHashFor(target, collection),
 		orgWindowTruncated: collection.orgWindowTruncated,
+		stateFilter:        collection.stateFilter,
+		scanning:           scanningFreshness(collection.scanning),
 	}
 }
 
@@ -421,13 +447,18 @@ func (c alertCollection) incompleteReasonSet() []string {
 			out = append(out, orgWindowTruncatedReason)
 		}
 	}
-	for repository, outcome := range c.fanoutOutcomes {
-		_ = repository
+	for _, outcome := range c.fanoutOutcomes {
 		if reason := fanoutOutcomeReason(outcome); reason != "" {
 			if _, ok := seen[reason]; !ok {
 				seen[reason] = struct{}{}
 				out = append(out, reason)
 			}
+		}
+	}
+	for _, reason := range c.scanning.incompleteReasons() {
+		if _, ok := seen[reason]; !ok {
+			seen[reason] = struct{}{}
+			out = append(out, reason)
 		}
 	}
 	sort.Strings(out)

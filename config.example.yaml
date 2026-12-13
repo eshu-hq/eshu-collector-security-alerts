@@ -56,6 +56,17 @@ config:
       api_base_url: https://api.github.com
       repository_alert_limit: 25
       max_pages: 2
+      # Dependabot alert states to collect. Omitted means all four (open,
+      # fixed, dismissed, auto_dismissed); an unknown state fails closed.
+      dependabot_states: [open, fixed, dismissed, auto_dismissed]
+      # Opt-in scanning surfaces. Each needs the matching read permission
+      # on the credential. Secret scanning is metadata only: the collector
+      # requests hide_secret=true and never emits a secret value, snippet,
+      # or comment. A surface the provider reports disabled or unlicensed
+      # is a warning, not a failure; a credential without the permission
+      # fails the claim as auth_denied, so grant it before enabling.
+      # code_scanning_alerts: true
+      # secret_scanning_alerts: true
       # source_uri: https://api.github.com/repos/example-org/example-repo/dependabot/alerts
   # Organization-wide collection without a static allowlist: replace the
   # target above with this shape (one activation still serves one feed, so
@@ -63,7 +74,10 @@ config:
   # discovered from the org alert window; only example-org repositories
   # are admitted, and a non-empty allowed_repositories still filters
   # further. max_fanout_repositories raises the per-claim follow-up bound
-  # past the default 100 (satellite limit 1000); omitted means 100.
+  # past the default 100 (satellite limit 1000); omitted means 100. When
+  # the org has more repositories than the bound, each claim reads the next
+  # bound-sized window: fanout_rotation_seconds (default 3600) is how long
+  # one window stays current, so set it to the claim cadence.
   # targets:
   #   - provider: github_dependabot
   #     scope: org
@@ -72,6 +86,9 @@ config:
   #     token_env: GITHUB_TOKEN
   #     enumerate_organization_repositories: true
   #     max_fanout_repositories: 250
+  #     fanout_rotation_seconds: 3600
+  #     code_scanning_alerts: true
+  #     secret_scanning_alerts: true
   #     api_base_url: https://api.github.com
   #     repository_alert_limit: 25
   #     max_pages: 2
