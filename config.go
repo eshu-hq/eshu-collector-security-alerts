@@ -41,8 +41,11 @@ type targetJSON struct {
 	// the organization-wide read.
 	EnumerateOrganizationRepositories bool `json:"enumerate_organization_repositories"`
 	// MaxFanoutRepositories bounds the per-repository follow-up reads one
-	// org claim issues after a truncated org read. Zero selects the
-	// default (100); values above the satellite limit fail closed.
+	// org claim issues after a truncated org read (per surface: Dependabot
+	// plus each enabled scanning surface), so one claim sends at most
+	// max_pages x (1 + bound) x (1 + enabled_scanning_surfaces) provider
+	// page requests. Zero selects the default (100); values above the
+	// satellite limit fail closed.
 	MaxFanoutRepositories int `json:"max_fanout_repositories"`
 	// FanoutRotationSeconds is how long one org fan-out window stays
 	// current when the fan-out set exceeds max_fanout_repositories. Zero

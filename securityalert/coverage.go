@@ -45,6 +45,14 @@ type repositoryAlertCollectionCoverage struct {
 	pagesFetched int
 	truncated    bool
 	extraReasons []string
+	// present marks coverage derived from an actual provider read. A
+	// zero value is absent coverage: it must never synthesize a
+	// complete/active stamp (presence-gating for direct fact callers).
+	present bool
+	// pageLimitReason is the incomplete reason stamped when this read
+	// hit its page bound, parameterized per surface so scanning facts
+	// never carry Dependabot's provider_open_alert_page_limit_reached.
+	pageLimitReason string
 }
 
 // alertCollection is the merged provider read for one claimed target.
@@ -107,13 +115,20 @@ func (c alertCollection) coverageFor(alert GitHubDependabotAlert) repositoryAler
 func repositoryAlertCollectionCoverageFromResult(
 	result GitHubDependabotAlertResult,
 ) repositoryAlertCollectionCoverage {
-	pagesFetched := result.PagesFetched
-	if pagesFetched <= 0 && len(result.Alerts) > 0 {
+	return collectionCoverageFromRead(result.PagesFetched, result.Truncated, len(result.Alerts), collectionOpenPageLimitReachedReason)
+}
+
+// collectionCoverageFromRead builds present coverage for one bounded
+// provider read, parameterized by the surface's page-limit reason.
+func collectionCoverageFromRead(pagesFetched int, truncated bool, alertCount int, pageLimitReason string) repositoryAlertCollectionCoverage {
+	if pagesFetched <= 0 && alertCount > 0 {
 		pagesFetched = 1
 	}
 	return repositoryAlertCollectionCoverage{
-		pagesFetched: pagesFetched,
-		truncated:    result.Truncated,
+		pagesFetched:    pagesFetched,
+		truncated:       truncated,
+		present:         true,
+		pageLimitReason: pageLimitReason,
 	}
 }
 
@@ -162,12 +177,25 @@ func (c repositoryAlertCollectionCoverage) coverageState() string {
 // the read itself completed, so a fan-out failure or the org-window
 // annotation is never silently dropped.
 func (c repositoryAlertCollectionCoverage) incompleteReasons() []string {
+	reason := c.pageLimitReason
+	if reason == "" {
+		reason = collectionOpenPageLimitReachedReason
+	}
+	return c.incompleteReasonsWith(reason)
+}
+
+// incompleteReasonsWith is incompleteReasons with an explicit page-limit
+// reason, so a scanning surface always stamps its own reason.
+func (c repositoryAlertCollectionCoverage) incompleteReasonsWith(pageLimitReason string) []string {
 	if !c.incomplete() {
 		return nil
 	}
+	if pageLimitReason == "" {
+		pageLimitReason = collectionOpenPageLimitReachedReason
+	}
 	reasons := make([]string, 0, 1+len(c.extraReasons))
 	if c.truncated {
-		reasons = append(reasons, collectionOpenPageLimitReachedReason)
+		reasons = append(reasons, pageLimitReason)
 	}
 	for _, reason := range c.extraReasons {
 		if reason = strings.TrimSpace(reason); reason != "" && !slices.Contains(reasons, reason) {

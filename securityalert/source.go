@@ -26,7 +26,9 @@ const (
 // maxOrganizationFanoutRepositories is the default bound on the
 // per-repository follow-up reads one org claim issues after a truncated
 // org read. With the org read itself and any enabled code/secret scanning
-// surfaces, one claim sends at most max_pages x (1 + cap + enabled_scanning_surfaces)
+// surfaces (each of which also issues one org read and fans out per
+// repository when truncated), one claim sends at most
+// max_pages x (1 + bound) x (1 + enabled_scanning_surfaces)
 // provider page requests (see docs/reference/configuration.md size-limits section). Repositories past the cap keep their
 // org-window facts with the cap-reached coverage reason. Operators may raise
 // the bound per target up to maxFanoutRepositoriesLimit.
@@ -346,9 +348,6 @@ func (s *ClaimedSource) collectTarget(
 	collection.scanning, err = s.collectScanning(ctx, target, collection.warnings)
 	if err != nil {
 		return alertCollection{}, err
-	}
-	if collection.scanning.truncated() {
-		collection.truncated = true
 	}
 	return collection, nil
 }
