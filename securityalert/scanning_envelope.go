@@ -24,12 +24,52 @@ const (
 	warningInvalidSecretScanningAlert = "invalid_secret_scanning_alert"
 )
 
+// scanningCollectionStateFilterAll is the collection_state_filter stamped
+// on scanning facts: GitHub scanning endpoints return all states when
+// unfiltered, and this producer sends no state filter.
+const scanningCollectionStateFilterAll = "all"
+
+// coverageStamp is the typed coverage view stamped through the factschema
+// structs. ok=false means coverage is absent and nothing is stamped.
+type coverageStamp struct {
+	sourceFreshness string
+	coverageState   string
+	truncated       bool
+	pagesFetched    int64
+	reasons         []string
+}
+
+// scanningCoverageStamp derives the stamp for one scanning alert from its
+// own read coverage. Presence-gating is binding: nil or zero-value
+// (not-present) coverage stamps nothing and never synthesizes
+// complete/active.
+func scanningCoverageStamp(coverage *repositoryAlertCollectionCoverage, pageLimitReason string) (coverageStamp, bool) {
+	if coverage == nil || !coverage.present {
+		return coverageStamp{}, false
+	}
+	return coverageStamp{
+		sourceFreshness: coverage.sourceFreshness(),
+		coverageState:   coverage.coverageState(),
+		truncated:       coverage.incomplete(),
+		pagesFetched:    int64(coverage.pagesFetched),
+		reasons:         coverage.incompleteReasonsWith(pageLimitReason),
+	}, true
+}
+
+func boolValuePtr(value bool) *bool { return &value }
+
 // NewCodeScanningAlertFact converts one GitHub code scanning alert into a
 // security_alert.code_scanning_alert source fact. The payload is built only
 // through factschema.EncodeSecurityAlertCodeScanningAlert, so it carries
 // exactly the contract's metadata fields: no SARIF message, no rule help,
 // and no dismissal comment.
 func NewCodeScanningAlertFact(ctx EnvelopeContext, alert GitHubCodeScanningAlert) (collector.Fact, error) {
+	return newCodeScanningAlertFact(ctx, alert, nil)
+}
+
+// newCodeScanningAlertFact is NewCodeScanningAlertFact with the alert's
+// own read coverage; nil coverage stamps no coverage fields.
+func newCodeScanningAlertFact(ctx EnvelopeContext, alert GitHubCodeScanningAlert, coverage *repositoryAlertCollectionCoverage) (collector.Fact, error) {
 	if err := validateEnvelopeContext(ctx); err != nil {
 		return collector.Fact{}, err
 	}
@@ -55,7 +95,7 @@ func NewCodeScanningAlertFact(ctx EnvelopeContext, alert GitHubCodeScanningAlert
 	})
 	location := alert.MostRecentInstance.Location
 	cwes := codeScanningCWEs(alert.Rule.Tags)
-	payload, err := factschema.EncodeSecurityAlertCodeScanningAlert(securityalertv1.CodeScanningAlert{
+	record := securityalertv1.CodeScanningAlert{
 		RepositoryID:         repositoryID,
 		RuleID:               ruleID,
 		Provider:             stringPtr(ProviderGitHubCodeScanning),
@@ -86,7 +126,16 @@ func NewCodeScanningAlertFact(ctx EnvelopeContext, alert GitHubCodeScanningAlert
 		FixedAt:              optionalString(alert.FixedAt),
 		CorrelationAnchors:   cleanStrings(append([]string{providerAlertID}, cwes...)),
 		CollectorInstanceID:  stringPtr(ctx.CollectorInstanceID),
-	})
+	}
+	if stamp, ok := scanningCoverageStamp(coverage, reasonCodeScanningPageLimit); ok {
+		record.SourceFreshness = stringPtr(stamp.sourceFreshness)
+		record.CollectionCoverageState = stringPtr(stamp.coverageState)
+		record.CollectionTruncated = boolValuePtr(stamp.truncated)
+		record.CollectionPagesFetched = int64Ptr(stamp.pagesFetched)
+		record.CollectionStateFilter = stringPtr(scanningCollectionStateFilterAll)
+		record.CollectionIncompleteReasons = stamp.reasons
+	}
+	payload, err := factschema.EncodeSecurityAlertCodeScanningAlert(record)
 	if err != nil {
 		return collector.Fact{}, err
 	}
@@ -102,6 +151,12 @@ func NewCodeScanningAlertFact(ctx EnvelopeContext, alert GitHubCodeScanningAlert
 // none either. Validity and resolution outside their closed enums are
 // dropped (never echoed), so a misrouted provider value cannot ride on them.
 func NewSecretScanningAlertFact(ctx EnvelopeContext, alert GitHubSecretScanningAlert) (collector.Fact, error) {
+	return newSecretScanningAlertFact(ctx, alert, nil)
+}
+
+// newSecretScanningAlertFact is NewSecretScanningAlertFact with the
+// alert's own read coverage; nil coverage stamps no coverage fields.
+func newSecretScanningAlertFact(ctx EnvelopeContext, alert GitHubSecretScanningAlert, coverage *repositoryAlertCollectionCoverage) (collector.Fact, error) {
 	if err := validateEnvelopeContext(ctx); err != nil {
 		return collector.Fact{}, err
 	}
@@ -148,6 +203,14 @@ func NewSecretScanningAlertFact(ctx EnvelopeContext, alert GitHubSecretScanningA
 		CollectorInstanceID:    stringPtr(ctx.CollectorInstanceID),
 	}
 	applySecretScanningLocation(&record, alert.FirstLocationDetected)
+	if stamp, ok := scanningCoverageStamp(coverage, reasonSecretScanningPageLimit); ok {
+		record.SourceFreshness = stringPtr(stamp.sourceFreshness)
+		record.CollectionCoverageState = stringPtr(stamp.coverageState)
+		record.CollectionTruncated = boolValuePtr(stamp.truncated)
+		record.CollectionPagesFetched = int64Ptr(stamp.pagesFetched)
+		record.CollectionStateFilter = stringPtr(scanningCollectionStateFilterAll)
+		record.CollectionIncompleteReasons = stamp.reasons
+	}
 	payload, err := factschema.EncodeSecurityAlertSecretScanningAlert(record)
 	if err != nil {
 		return collector.Fact{}, err

@@ -343,9 +343,12 @@ func TestCollectTruncatedScanningReadStaysPartial(t *testing.T) {
 	if result.State != collector.ResultPartial || result.Generation.TrustedDeletion {
 		t.Fatalf("state = %q trusted = %v, want partial and untrusted", result.State, result.Generation.TrustedDeletion)
 	}
-	if result.Statuses[0].WarningCount != 1 {
-		t.Errorf("warning count = %d, want 1 (code_scanning_page_limit_reached)", result.Statuses[0].WarningCount)
+	// The enumerate org window was truncated, so the code surface carries
+	// both its page-limit reason and its own org_window_truncated.
+	if result.Statuses[0].WarningCount != 2 {
+		t.Errorf("warning count = %d, want 2 (code_scanning_page_limit_reached, org_window_truncated)", result.Statuses[0].WarningCount)
 	}
+	assertScanningCoverage(t, findScanningFact(t, result.Facts, KindCodeScanningAlert, 2), "incomplete", "partial", true, 1, reasonCodeScanningPageLimit, orgWindowTruncatedReason)
 	if _, err := scanningValidator().ValidateResult(result); err != nil {
 		t.Fatalf("ValidateResult() error = %v", err)
 	}

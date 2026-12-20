@@ -182,6 +182,62 @@ func TestSecretScanningRedactionCanaryNeverLeaks(t *testing.T) {
 	}
 }
 
+// TestSecretScanningStampedCoverageAdmission proves a secret scanning fact
+// carrying the typed collection coverage fields is admitted by
+// collector.Validator, while the same stamped fact with a raw-secret key
+// is still rejected without echoing the canary.
+func TestSecretScanningStampedCoverageAdmission(t *testing.T) {
+	t.Parallel()
+
+	server := canaryServer(t, http.StatusOK, canarySecretScanningPage("example-org/example-repo"))
+	outcome, err := canarySource(t, server.URL).CollectWithWarnings(context.Background(), collectTestClaim())
+	if err != nil {
+		t.Fatalf("CollectWithWarnings() error = %v", err)
+	}
+	result := outcome.Result
+	var stamped *collector.Fact
+	for i := range result.Facts {
+		if result.Facts[i].Kind == KindSecretScanningAlert {
+			stamped = &result.Facts[i]
+		}
+	}
+	if stamped == nil {
+		t.Fatal("no secret scanning fact collected")
+	}
+	for key, want := range map[string]any{
+		"source_freshness":          "active",
+		"collection_coverage_state": "complete",
+		"collection_truncated":      false,
+		"collection_pages_fetched":  int64(1),
+		"collection_state_filter":   "all",
+	} {
+		if got := stamped.Payload[key]; got != want {
+			t.Errorf("stamped %s = %v, want %v", key, got, want)
+		}
+	}
+	if _, ok := stamped.Payload["collection_incomplete_reasons"]; ok {
+		t.Errorf("complete stamped fact carries collection_incomplete_reasons, want absent")
+	}
+	if _, err := scanningValidator().ValidateResult(result); err != nil {
+		t.Fatalf("ValidateResult(stamped) error = %v, want admission", err)
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("marshal result: %v", err)
+	}
+	if strings.Contains(string(raw), rawSecretCanary) {
+		t.Fatal("stamped result leaks the raw secret canary")
+	}
+	stamped.Payload["secret"] = rawSecretCanary
+	_, err = scanningValidator().ValidateResult(result)
+	if err == nil {
+		t.Fatal("ValidateResult(stamped with raw secret) = nil, want rejection")
+	}
+	if strings.Contains(err.Error(), rawSecretCanary) {
+		t.Fatalf("rejection echoes the canary: %v", err)
+	}
+}
+
 // TestSecretScanningCanaryNeverLeaksThroughErrors proves the failure paths
 // hold the same line: a provider error body or an undecodable page carrying
 // the canary fails the claim without the canary in any error in the chain.

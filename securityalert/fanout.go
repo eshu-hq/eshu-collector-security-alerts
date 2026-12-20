@@ -135,13 +135,24 @@ func effectiveMaxFanoutRepositories(target TargetConfig) int {
 // the distinct organization-owned repositories of the org window in
 // deterministic sorted order.
 func fanoutRepositories(target TargetConfig, orgAlerts []GitHubDependabotAlert) []string {
+	window := make([]string, 0, len(orgAlerts))
+	for _, alert := range orgAlerts {
+		window = append(window, normalizeOrganizationAlertRepositoryFullName(alert))
+	}
+	return fanoutRepositoriesFor(target, window)
+}
+
+// fanoutRepositoriesFor generalizes fanoutRepositories per surface:
+// allowlist mode shares organizationFanoutRepositories; allowlist-free
+// mode derives the sorted distinct target-organization repositories from
+// that surface's own org window (windowRepositories).
+func fanoutRepositoriesFor(target TargetConfig, windowRepositories []string) []string {
 	if !target.IsOrganizationScope() || !target.EnumerateOrgRepositories {
 		return organizationFanoutRepositories(target)
 	}
-	seen := make(map[string]struct{}, len(orgAlerts))
+	seen := make(map[string]struct{}, len(windowRepositories))
 	var repositories []string
-	for _, alert := range orgAlerts {
-		repository := normalizeOrganizationAlertRepositoryFullName(alert)
+	for _, repository := range windowRepositories {
 		if repository == "" || !target.RepositoryAllowed(repository) {
 			continue
 		}
@@ -322,39 +333,59 @@ func (c *enumeratingClient) ListRepositoryAlertsPages(
 // hostile or surprising window entry can never widen the read set.
 func (c *enumeratingClient) noteDiscovered(alerts []GitHubDependabotAlert) {
 	for _, alert := range alerts {
-		repository := normalizeOrganizationAlertRepositoryFullName(alert)
-		if repository == "" || !c.target.RepositoryAllowed(repository) {
-			continue
-		}
-		if c.known == nil {
-			c.known = make(map[string]struct{})
-		}
-		if _, ok := c.known[repository]; ok {
-			continue
-		}
-		c.known[repository] = struct{}{}
-		c.discovered = append(c.discovered, repository)
+		c.noteDiscoveredRepository(normalizeOrganizationAlertRepositoryFullName(alert))
 	}
 }
 
+// noteDiscoveredRepository records one target-organization repository
+// from any surface's org window, so allowlist-free per-repository reads
+// for it are admitted instead of refused as static allowlist misses.
+func (c *enumeratingClient) noteDiscoveredRepository(repository string) {
+	if repository == "" || !c.target.RepositoryAllowed(repository) {
+		return
+	}
+	if c.known == nil {
+		c.known = make(map[string]struct{})
+	}
+	if _, ok := c.known[repository]; ok {
+		return
+	}
+	c.known[repository] = struct{}{}
+	c.discovered = append(c.discovered, repository)
+}
+
 // ListOrganizationCodeScanningAlertsPages serves the org code scanning
-// window through the production client.
+// window through the production client and records its repositories.
 func (c *enumeratingClient) ListOrganizationCodeScanningAlertsPages(
 	ctx context.Context,
 	organization string,
 	maxPages int,
 ) (GitHubCodeScanningAlertResult, error) {
-	return NewGitHubDependabotClient(c.base).ListOrganizationCodeScanningAlertsPages(ctx, organization, maxPages)
+	result, err := NewGitHubDependabotClient(c.base).ListOrganizationCodeScanningAlertsPages(ctx, organization, maxPages)
+	if err != nil {
+		return GitHubCodeScanningAlertResult{}, err
+	}
+	for _, alert := range result.Alerts {
+		c.noteDiscoveredRepository(normalizeRepositoryObjectFullName(alert.Repository))
+	}
+	return result, nil
 }
 
 // ListOrganizationSecretScanningAlertsPages serves the org secret scanning
-// window through the production client.
+// window through the production client and records its repositories.
 func (c *enumeratingClient) ListOrganizationSecretScanningAlertsPages(
 	ctx context.Context,
 	organization string,
 	maxPages int,
 ) (GitHubSecretScanningAlertResult, error) {
-	return NewGitHubDependabotClient(c.base).ListOrganizationSecretScanningAlertsPages(ctx, organization, maxPages)
+	result, err := NewGitHubDependabotClient(c.base).ListOrganizationSecretScanningAlertsPages(ctx, organization, maxPages)
+	if err != nil {
+		return GitHubSecretScanningAlertResult{}, err
+	}
+	for _, alert := range result.Alerts {
+		c.noteDiscoveredRepository(normalizeRepositoryObjectFullName(alert.Repository))
+	}
+	return result, nil
 }
 
 // ListRepositoryCodeScanningAlertsPages serves one per-repository code

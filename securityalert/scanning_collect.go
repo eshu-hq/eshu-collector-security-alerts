@@ -22,6 +22,8 @@ const (
 )
 
 // scanningCollection is the code and secret scanning read of one claim.
+// Coverage, fan-out outcomes, and the org-window flag are tracked per
+// surface, never shared with Dependabot or the other scanning surface.
 type scanningCollection struct {
 	codeEnabled     bool
 	secretEnabled   bool
@@ -31,6 +33,15 @@ type scanningCollection struct {
 	secretPages     int
 	codeTruncated   bool
 	secretTruncated bool
+
+	codeCoverage             repositoryAlertCollectionCoverage
+	secretCoverage           repositoryAlertCollectionCoverage
+	codeRepositoryCoverage   map[string]repositoryAlertCollectionCoverage
+	secretRepositoryCoverage map[string]repositoryAlertCollectionCoverage
+	codeFanoutOutcomes       map[string]string
+	secretFanoutOutcomes     map[string]string
+	codeOrgWindowTruncated   bool
+	secretOrgWindowTruncated bool
 }
 
 // truncated reports whether any enabled scanning read hit its page bound.
@@ -38,14 +49,15 @@ func (c scanningCollection) truncated() bool {
 	return c.codeTruncated || c.secretTruncated
 }
 
-// incompleteReasons returns the scanning read-gap reasons.
+// incompleteReasons returns the scanning read-gap reasons of both
+// enabled surfaces (distinctness is the caller's union).
 func (c scanningCollection) incompleteReasons() []string {
 	var reasons []string
-	if c.codeTruncated {
-		reasons = append(reasons, reasonCodeScanningPageLimit)
+	if c.codeEnabled {
+		reasons = append(reasons, c.surfaceIncompleteReasons(true)...)
 	}
-	if c.secretTruncated {
-		reasons = append(reasons, reasonSecretScanningPageLimit)
+	if c.secretEnabled {
+		reasons = append(reasons, c.surfaceIncompleteReasons(false)...)
 	}
 	return reasons
 }
@@ -85,9 +97,21 @@ func (s *ClaimedSource) collectScanning(
 		case err != nil:
 			return scanningCollection{}, err
 		default:
-			out.code, out.codePages, out.codeTruncated = result.Alerts, result.PagesFetched, result.Truncated
 			if result.Truncated {
 				s.recordTruncatedRead(cfg, scanningOperation(cfg, true))
+			}
+			out.code, out.codePages, out.codeTruncated = result.Alerts, result.PagesFetched, result.Truncated
+			out.codeCoverage = collectionCoverageFromRead(result.PagesFetched, result.Truncated, len(result.Alerts), reasonCodeScanningPageLimit)
+			if cfg.IsOrganizationScope() && result.Truncated {
+				fanout, ferr := s.fanOutCodeScanningOrganization(ctx, target, client, result)
+				if ferr != nil {
+					return scanningCollection{}, ferr
+				}
+				out.code, out.codePages, out.codeTruncated = fanout.alerts, fanout.pagesFetched, fanout.truncated
+				out.codeCoverage = fanout.coverage
+				out.codeRepositoryCoverage = fanout.repositoryCoverage
+				out.codeFanoutOutcomes = fanout.outcomes
+				out.codeOrgWindowTruncated = fanout.orgWindowTruncated
 			}
 		}
 	}
@@ -105,9 +129,21 @@ func (s *ClaimedSource) collectScanning(
 		case err != nil:
 			return scanningCollection{}, err
 		default:
-			out.secret, out.secretPages, out.secretTruncated = result.Alerts, result.PagesFetched, result.Truncated
 			if result.Truncated {
 				s.recordTruncatedRead(cfg, scanningOperation(cfg, false))
+			}
+			out.secret, out.secretPages, out.secretTruncated = result.Alerts, result.PagesFetched, result.Truncated
+			out.secretCoverage = collectionCoverageFromRead(result.PagesFetched, result.Truncated, len(result.Alerts), reasonSecretScanningPageLimit)
+			if cfg.IsOrganizationScope() && result.Truncated {
+				fanout, ferr := s.fanOutSecretScanningOrganization(ctx, target, client, result)
+				if ferr != nil {
+					return scanningCollection{}, ferr
+				}
+				out.secret, out.secretPages, out.secretTruncated = fanout.alerts, fanout.pagesFetched, fanout.truncated
+				out.secretCoverage = fanout.coverage
+				out.secretRepositoryCoverage = fanout.repositoryCoverage
+				out.secretFanoutOutcomes = fanout.outcomes
+				out.secretOrgWindowTruncated = fanout.orgWindowTruncated
 			}
 		}
 	}
@@ -155,7 +191,8 @@ func (s *ClaimedSource) scanningEnvelopes(
 		if !ok {
 			continue
 		}
-		fact, err := NewCodeScanningAlertFact(ctx, alert)
+		coverage := scanning.codeCoverageFor(alert)
+		fact, err := newCodeScanningAlertFact(ctx, alert, &coverage)
 		if reason := skippedAlertReason(err); reason != "" {
 			warnings[reason]++
 			continue
@@ -170,7 +207,8 @@ func (s *ClaimedSource) scanningEnvelopes(
 		if !ok {
 			continue
 		}
-		fact, err := NewSecretScanningAlertFact(ctx, alert)
+		coverage := scanning.secretCoverageFor(alert)
+		fact, err := newSecretScanningAlertFact(ctx, alert, &coverage)
 		if reason := skippedAlertReason(err); reason != "" {
 			warnings[reason]++
 			continue
@@ -238,8 +276,11 @@ type scanningFreshnessSnapshot struct {
 
 // scanningFreshness returns the digest sections of the enabled scanning
 // surfaces, or nil when none is enabled, so a Dependabot-only target keeps
-// its digest unchanged. Org alerts outside the target's collection boundary
-// are excluded so the digest matches scanningContext.
+// its digest unchanged. Per-surface truncated flags, fan-out outcomes,
+// org-window flags, and coverage/incomplete reasons are included so every
+// scanning-enabled feed hashes differently once to commit a generation
+// carrying the coverage fields. Org alerts outside the target's collection
+// boundary are excluded so the digest matches scanningContext.
 func scanningFreshness(target TargetConfig, scanning scanningCollection) map[string]any {
 	if !scanning.codeEnabled && !scanning.secretEnabled {
 		return nil
@@ -265,6 +306,11 @@ func scanningFreshness(target TargetConfig, scanning scanningCollection) map[str
 		}
 		out["code_scanning"] = sortScanningSnapshots(snapshots)
 		out["code_scanning_pages"] = scanning.codePages
+		out["code_scanning_truncated"] = scanning.codeTruncated
+		out["code_scanning_org_window_truncated"] = scanning.codeOrgWindowTruncated
+		out["code_scanning_fanout"] = scanning.codeFanoutOutcomes
+		out["code_scanning_incomplete_reasons"] = scanning.surfaceIncompleteReasons(true)
+		out["code_scanning_state_filter"] = scanningCollectionStateFilterAll
 	}
 	if scanning.secretEnabled {
 		snapshots := make([]scanningFreshnessSnapshot, 0, len(scanning.secret))
@@ -289,6 +335,11 @@ func scanningFreshness(target TargetConfig, scanning scanningCollection) map[str
 		}
 		out["secret_scanning"] = sortScanningSnapshots(snapshots)
 		out["secret_scanning_pages"] = scanning.secretPages
+		out["secret_scanning_truncated"] = scanning.secretTruncated
+		out["secret_scanning_org_window_truncated"] = scanning.secretOrgWindowTruncated
+		out["secret_scanning_fanout"] = scanning.secretFanoutOutcomes
+		out["secret_scanning_incomplete_reasons"] = scanning.surfaceIncompleteReasons(false)
+		out["secret_scanning_state_filter"] = scanningCollectionStateFilterAll
 	}
 	return out
 }
