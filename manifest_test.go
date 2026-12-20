@@ -207,8 +207,9 @@ func isPlaceholderImage(image string) bool {
 
 // TestManifestMatchesContract proves the component manifest matches the
 // collector contract: the task-pinned id, the SDK protocol, digest-pinned
-// placeholder artifacts, and exactly the three emitted security_alert kinds
-// (repository, code scanning, secret scanning) at 1.0.0 reported.
+// placeholder artifacts, and exactly the four emitted security_alert kinds
+// (repository, code scanning, secret scanning, scanning coverage) at 1.0.0
+// reported.
 func TestManifestMatchesContract(t *testing.T) {
 	t.Parallel()
 
@@ -268,6 +269,7 @@ func TestManifestMatchesContract(t *testing.T) {
 		"security_alert.repository_alert",
 		"security_alert.code_scanning_alert",
 		"security_alert.secret_scanning_alert",
+		"security_alert.scanning_coverage",
 	}
 	if !reflect.DeepEqual(FactKinds(), wantFactKinds) {
 		t.Fatalf("FactKinds() = %v, want exactly %v", FactKinds(), wantFactKinds)

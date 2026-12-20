@@ -31,6 +31,9 @@ const (
 	// FactKindSecretScanningAlert identifies one repository-scoped,
 	// metadata-only leaked-credential alert (GitHub secret scanning).
 	FactKindSecretScanningAlert = securityalert.KindSecretScanningAlert
+	// FactKindScanningCoverage identifies one per-(alert_kind, provider)
+	// scanning collection coverage verdict for a generation.
+	FactKindScanningCoverage = securityalert.KindScanningCoverage
 	// ProducerID is the first-party producer identity. Authorization is
 	// host-enforced at emission; the satellite carries no grant material.
 	ProducerID = "dev.eshu.collector.security_alerts"
@@ -39,7 +42,7 @@ const (
 // FactKinds returns every fact kind this collector may emit, in the order the
 // manifest declares them.
 func FactKinds() []string {
-	return []string{FactKindRepositoryAlert, FactKindCodeScanningAlert, FactKindSecretScanningAlert}
+	return []string{FactKindRepositoryAlert, FactKindCodeScanningAlert, FactKindSecretScanningAlert, FactKindScanningCoverage}
 }
 
 // Contract returns the SDK fact families this collector may emit.

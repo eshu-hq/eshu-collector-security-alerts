@@ -11,8 +11,8 @@ import (
 )
 
 // SchemaVersionV1 is the schema version every emitted security_alert kind
-// carries today: repository_alert, code_scanning_alert, and
-// secret_scanning_alert are all at 1.0.0.
+// carries today: repository_alert, code_scanning_alert, secret_scanning_alert,
+// and scanning_coverage are all at 1.0.0.
 //
 // SDK GAP (carried): the published factschema module exposes the fact kind
 // strings and the contract payload encoders, but no per-kind schema-version
@@ -34,17 +34,23 @@ const KindCodeScanningAlert = factschema.FactKindSecurityAlertCodeScanningAlert
 // secret value, snippet, or free-text comment ever rides on it.
 const KindSecretScanningAlert = factschema.FactKindSecurityAlertSecretScanningAlert
 
+// KindScanningCoverage identifies one per-(alert_kind, provider) scanning
+// collection coverage verdict for a generation (eshu-hq/eshu#13065). It is
+// emitted for every enabled scanning surface, including a proven-complete
+// zero-alert read, so the host can tell an empty census from no evidence.
+const KindScanningCoverage = factschema.FactKindSecurityAlertScanningCoverage
+
 // EmittedKinds returns every fact kind this producer may emit, in the order
 // the manifest declares them.
 func EmittedKinds() []string {
-	return []string{KindRepositoryAlert, KindCodeScanningAlert, KindSecretScanningAlert}
+	return []string{KindRepositoryAlert, KindCodeScanningAlert, KindSecretScanningAlert, KindScanningCoverage}
 }
 
 // SchemaVersionForKind returns the locked schema version for an emitted
 // kind. Kinds this producer does not emit are absent.
 func SchemaVersionForKind(kind string) (string, bool) {
 	switch kind {
-	case KindRepositoryAlert, KindCodeScanningAlert, KindSecretScanningAlert:
+	case KindRepositoryAlert, KindCodeScanningAlert, KindSecretScanningAlert, KindScanningCoverage:
 		return SchemaVersionV1, true
 	default:
 		return "", false

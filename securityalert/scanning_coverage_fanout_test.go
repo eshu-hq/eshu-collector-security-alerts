@@ -382,7 +382,7 @@ func TestScanningFreshnessChangesWithFanoutAndOrgWindow(t *testing.T) {
 	}
 	digest := func(c scanningCollection) string {
 		input := securityAlertFreshnessInput{stateFilter: "open"}
-		input.scanning = scanningFreshness(target, c)
+		input.scanning = scanningFreshness(target, c, nil)
 		return securityAlertFreshnessHint(input)
 	}
 	fanout := base
@@ -434,15 +434,15 @@ func TestScanningFreshnessChangesWithTruncation(t *testing.T) {
 	target := TargetConfig{Scope: TargetScopeRepository}
 	alert := codeScanningFixture("example-org/repo-a", 1)
 	alert.Repository = GitHubDependabotRepository{}
-	complete := scanningFreshness(target, scanningCollection{codeEnabled: true, code: []GitHubCodeScanningAlert{alert}, codePages: 1})
-	truncated := scanningFreshness(target, scanningCollection{codeEnabled: true, code: []GitHubCodeScanningAlert{alert}, codePages: 1, codeTruncated: true})
+	complete := scanningFreshness(target, scanningCollection{codeEnabled: true, code: []GitHubCodeScanningAlert{alert}, codePages: 1}, nil)
+	truncated := scanningFreshness(target, scanningCollection{codeEnabled: true, code: []GitHubCodeScanningAlert{alert}, codePages: 1, codeTruncated: true}, nil)
 	base := securityAlertFreshnessInput{stateFilter: "open"}
 	a, b := base, base
 	a.scanning, b.scanning = complete, truncated
 	if securityAlertFreshnessHint(a) == securityAlertFreshnessHint(b) {
 		t.Error("digest unchanged when code scanning truncation changes, want new generation")
 	}
-	if got := scanningFreshness(target, scanningCollection{}); got != nil {
+	if got := scanningFreshness(target, scanningCollection{}, nil); got != nil {
 		t.Errorf("scanningFreshness(dependabot-only) = %v, want nil", got)
 	}
 }
