@@ -43,7 +43,7 @@ type targetJSON struct {
 	// MaxFanoutRepositories bounds the per-repository follow-up reads one
 	// org claim issues after a truncated org read (per surface: Dependabot
 	// plus each enabled scanning surface), so one claim sends at most
-	// max_pages x (1 + bound x (1 + enabled_scanning_surfaces)) provider
+	// max_pages x (1 + bound) x (1 + enabled_scanning_surfaces) provider
 	// page requests. Zero selects the default (100); values above the
 	// satellite limit fail closed.
 	MaxFanoutRepositories int `json:"max_fanout_repositories"`

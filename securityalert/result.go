@@ -45,7 +45,7 @@ func (s *ClaimedSource) result(
 			WarningCount: len(warningReasons),
 		})
 	}
-	if collection.truncated {
+	if collection.anyTruncated() {
 		state = collector.ResultPartial
 		statuses = []collector.Status{{
 			Class:        collector.StatusWarning,

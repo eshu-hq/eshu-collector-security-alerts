@@ -419,13 +419,21 @@ func securityAlertFreshnessInputFor(target TargetConfig, collection alertCollect
 	return securityAlertFreshnessInput{
 		alerts:             collection.alerts,
 		pagesFetched:       collection.pagesFetched,
-		truncated:          collection.truncated,
+		truncated:          collection.anyTruncated(),
 		fanoutOutcomes:     collection.fanoutOutcomes,
 		targetSetHash:      targetSetHashFor(target, collection),
 		orgWindowTruncated: collection.orgWindowTruncated,
 		stateFilter:        collection.stateFilter,
 		scanning:           scanningFreshness(target, collection.scanning),
 	}
+}
+
+// anyTruncated reports whether Dependabot or any enabled scanning surface
+// remained truncated after fan-out. Keeping alertCollection.truncated
+// Dependabot-owned prevents a partial scanning surface from re-triggering
+// Dependabot's pre-fanout page-limit reason in incompleteReasonSet.
+func (c alertCollection) anyTruncated() bool {
+	return c.truncated || c.scanning.truncated()
 }
 
 // incompleteReasonSet collects the distinct incomplete reasons across the
