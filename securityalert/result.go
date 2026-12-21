@@ -90,7 +90,9 @@ func unionReasons(left, right []string) []string {
 }
 
 // surfaceWithheld reports whether a scanning surface was unavailable this
-// claim, which withholds the TrustedDeletion attestation.
+// claim, which withholds the TrustedDeletion attestation. It derives from
+// surfaceUnavailableWarning, the shared unavailable-detection helper the
+// scanning_coverage verdict also uses.
 func surfaceWithheld(warnings map[string]int) bool {
-	return warnings[warningCodeScanningUnavailable] > 0 || warnings[warningSecretScanningUnavailable] > 0
+	return surfaceUnavailableWarning(warnings, true) != "" || surfaceUnavailableWarning(warnings, false) != ""
 }

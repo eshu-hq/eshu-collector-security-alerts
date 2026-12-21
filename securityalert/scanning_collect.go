@@ -174,10 +174,13 @@ func scanningOperation(target TargetConfig, code bool) string {
 	}
 }
 
-// scanningEnvelopes assembles the code and secret scanning facts. Org alerts
-// resolve their per-repository scope from the alert's repository object and
-// honor the same collection boundary as Dependabot alerts; an alert missing
-// its required field is skipped under a bounded warning reason.
+// scanningEnvelopes assembles the code and secret scanning facts, then one
+// scanning_coverage verdict per enabled surface (#13065). Org alerts resolve
+// their per-repository scope from the alert's repository object and honor the
+// same collection boundary as Dependabot alerts; an alert missing its
+// required field is skipped under a bounded warning reason. The verdicts are
+// built last so their alert counts and invalid-skip reasons reflect the
+// emitted facts exactly.
 func (s *ClaimedSource) scanningEnvelopes(
 	claim collector.Claim,
 	target TargetConfig,
@@ -185,7 +188,8 @@ func (s *ClaimedSource) scanningEnvelopes(
 	warnings map[string]int,
 ) ([]collector.Fact, error) {
 	scanning := collection.scanning
-	facts := make([]collector.Fact, 0, len(scanning.code)+len(scanning.secret))
+	facts := make([]collector.Fact, 0, len(scanning.code)+len(scanning.secret)+2)
+	codeEmitted, secretEmitted := 0, 0
 	for _, alert := range scanning.code {
 		ctx, ok := s.scanningContext(claim, target, collection, alert.Repository)
 		if !ok {
@@ -201,6 +205,7 @@ func (s *ClaimedSource) scanningEnvelopes(
 			return nil, err
 		}
 		facts = append(facts, fact)
+		codeEmitted++
 	}
 	for _, alert := range scanning.secret {
 		ctx, ok := s.scanningContext(claim, target, collection, alert.Repository)
@@ -217,6 +222,26 @@ func (s *ClaimedSource) scanningEnvelopes(
 			return nil, err
 		}
 		facts = append(facts, fact)
+		secretEmitted++
+	}
+	for _, surface := range []struct {
+		code    bool
+		emitted int
+	}{{true, codeEmitted}, {false, secretEmitted}} {
+		coverageCtx := EnvelopeContext{
+			ScopeID:             target.ScopeID,
+			GenerationID:        claim.GenerationID,
+			CollectorInstanceID: s.collectorInstanceID,
+			ObservedAt:          collection.observedAt,
+			SourceURI:           scanningSurfaceSourceURI(target, surface.code),
+		}
+		fact, ok, err := newScanningCoverageFact(coverageCtx, target, scanning, warnings, surface.code, surface.emitted)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			facts = append(facts, fact)
+		}
 	}
 	return facts, nil
 }
@@ -277,11 +302,14 @@ type scanningFreshnessSnapshot struct {
 // scanningFreshness returns the digest sections of the enabled scanning
 // surfaces, or nil when none is enabled, so a Dependabot-only target keeps
 // its digest unchanged. Per-surface truncated flags, fan-out outcomes,
-// org-window flags, and coverage/incomplete reasons are included so every
-// scanning-enabled feed hashes differently once to commit a generation
-// carrying the coverage fields. Org alerts outside the target's collection
-// boundary are excluded so the digest matches scanningContext.
-func scanningFreshness(target TargetConfig, scanning scanningCollection) map[string]any {
+// org-window flags, coverage/incomplete reasons, and the unavailable and
+// invalid-skip warning flags are included so every scanning-enabled feed
+// hashes differently once to commit a generation carrying the coverage
+// fields, and so an unavailable or invalid-skipped read never hashes like a
+// proven-complete read with the same emitted alerts. Org alerts outside the
+// target's collection boundary are excluded so the digest matches
+// scanningContext.
+func scanningFreshness(target TargetConfig, scanning scanningCollection, warnings map[string]int) map[string]any {
 	if !scanning.codeEnabled && !scanning.secretEnabled {
 		return nil
 	}
@@ -310,6 +338,8 @@ func scanningFreshness(target TargetConfig, scanning scanningCollection) map[str
 		out["code_scanning_org_window_truncated"] = scanning.codeOrgWindowTruncated
 		out["code_scanning_fanout"] = scanning.codeFanoutOutcomes
 		out["code_scanning_incomplete_reasons"] = scanning.surfaceIncompleteReasons(true)
+		out["code_scanning_unavailable"] = surfaceUnavailableWarning(warnings, true) != ""
+		out["code_scanning_invalid_skipped"] = surfaceSkippedInvalidWarning(warnings, true) != ""
 		out["code_scanning_state_filter"] = scanningCollectionStateFilterAll
 	}
 	if scanning.secretEnabled {
@@ -339,6 +369,8 @@ func scanningFreshness(target TargetConfig, scanning scanningCollection) map[str
 		out["secret_scanning_org_window_truncated"] = scanning.secretOrgWindowTruncated
 		out["secret_scanning_fanout"] = scanning.secretFanoutOutcomes
 		out["secret_scanning_incomplete_reasons"] = scanning.surfaceIncompleteReasons(false)
+		out["secret_scanning_unavailable"] = surfaceUnavailableWarning(warnings, false) != ""
+		out["secret_scanning_invalid_skipped"] = surfaceSkippedInvalidWarning(warnings, false) != ""
 		out["secret_scanning_state_filter"] = scanningCollectionStateFilterAll
 	}
 	return out

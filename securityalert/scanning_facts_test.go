@@ -273,7 +273,7 @@ func TestCollectEmitsAllThreeKindsForScanningOrgTarget(t *testing.T) {
 	for _, fact := range result.Facts {
 		counts[fact.Kind]++
 	}
-	want := map[string]int{KindRepositoryAlert: 1, KindCodeScanningAlert: 1, KindSecretScanningAlert: 1}
+	want := map[string]int{KindRepositoryAlert: 1, KindCodeScanningAlert: 1, KindSecretScanningAlert: 1, KindScanningCoverage: 2}
 	if !reflect.DeepEqual(counts, want) {
 		t.Fatalf("fact kinds = %v, want %v (cross-owner alert dropped)", counts, want)
 	}
@@ -373,7 +373,7 @@ func TestScanningFreshnessChangesDigestOnlyWhenEnabled(t *testing.T) {
 	t.Parallel()
 
 	target := TargetConfig{Scope: TargetScopeRepository}
-	if got := scanningFreshness(target, scanningCollection{}); got != nil {
+	if got := scanningFreshness(target, scanningCollection{}, nil); got != nil {
 		t.Fatalf("scanningFreshness(disabled) = %v, want nil so dependabot-only digests stay unchanged", got)
 	}
 	base := securityAlertFreshnessInput{stateFilter: "open"}
@@ -383,14 +383,14 @@ func TestScanningFreshnessChangesDigestOnlyWhenEnabled(t *testing.T) {
 	withSecret.scanning = scanningFreshness(target, scanningCollection{
 		secretEnabled: true,
 		secret:        []GitHubSecretScanningAlert{repoScoped},
-	})
+	}, nil)
 	if securityAlertFreshnessHint(base) == securityAlertFreshnessHint(withSecret) {
 		t.Error("digest unchanged by a secret scanning alert, want a new generation")
 	}
 	resolved := withSecret
 	changed := repoScoped
 	changed.Resolution = "false_positive"
-	resolved.scanning = scanningFreshness(target, scanningCollection{secretEnabled: true, secret: []GitHubSecretScanningAlert{changed}})
+	resolved.scanning = scanningFreshness(target, scanningCollection{secretEnabled: true, secret: []GitHubSecretScanningAlert{changed}}, nil)
 	if securityAlertFreshnessHint(withSecret) == securityAlertFreshnessHint(resolved) {
 		t.Error("digest unchanged by a resolution change, want a new generation")
 	}
