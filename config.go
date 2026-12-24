@@ -187,8 +187,8 @@ func parseSettings(config map[string]any, getenv func(string) string, claimScope
 	// looks targets up by claim scope. A target for any other scope is never
 	// collected under any auth mode, so it is a misconfiguration of the whole
 	// activation: refuse it loudly instead of dropping it and leaving the
-	// repository silently uncollected (eshu-hq/eshu#9289). The count is the
-	// only detail; no scope id, repository, or credential enters the error.
+	// repository silently uncollected. The count is the only detail; no scope
+	// id, repository, or credential enters the error.
 	if mismatched := countTargetsOutsideClaimScope(decoded.Targets, claimScopeID); mismatched > 0 {
 		return settings{}, &configError{
 			reason: reasonTargetScopeMismatch,

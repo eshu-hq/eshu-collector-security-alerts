@@ -175,7 +175,7 @@ func scanningOperation(target TargetConfig, code bool) string {
 }
 
 // scanningEnvelopes assembles the code and secret scanning facts, then one
-// scanning_coverage verdict per enabled surface (#13065). Org alerts resolve
+// scanning_coverage verdict per enabled surface. Org alerts resolve
 // their per-repository scope from the alert's repository object and honor the
 // same collection boundary as Dependabot alerts; an alert missing its
 // required field is skipped under a bounded warning reason. The verdicts are
