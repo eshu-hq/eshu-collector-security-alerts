@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/transport"
+	"github.com/eshu-hq/eshu-sdk/collector/urlredact"
 )
 
 // rawSecretCanary is a distinctive raw-secret stand-in. It must never appear
@@ -325,5 +327,25 @@ func TestSecretScanningAdmissionAcceptsSecretTypeAndRejectsRawSecret(t *testing.
 	carve.Facts = []collector.Fact{codeFact}
 	if _, err := scanningValidator().ValidateResult(carve); err == nil {
 		t.Fatal("ValidateResult(code scanning fact with secret_type) = nil, want the carve-out to stay kind-exact")
+	}
+}
+
+func TestSanitizeURLAndSDKURLRedactEquivalence(t *testing.T) {
+	t.Parallel()
+
+	if got := sanitizeURL("svc:" + rawSecretCanary + "@github.internal:5432/repo"); got != "" {
+		t.Fatalf("sanitizeURL(opaque credential) = %q, want empty", got)
+	}
+	if got := sanitizeURL("https://user:" + rawSecretCanary + "@github.internal:notaport/repo"); got != "" {
+		t.Fatalf("sanitizeURL(malformed credential) = %q, want empty", got)
+	}
+	if _, _, err := urlredact.Authority("https://user:" + rawSecretCanary + "@github.internal:notaport/repo"); err == nil || strings.Contains(err.Error(), rawSecretCanary) {
+		t.Fatalf("urlredact.Authority(malformed credential) = %v, want error without secret", err)
+	}
+	if _, err := transport.ParseBaseURL("github", "https://user:"+rawSecretCanary+"@api.github.com:badport"); err == nil || strings.Contains(err.Error(), rawSecretCanary) {
+		t.Fatalf("ParseBaseURL(malformed credential) = %v, want error without secret", err)
+	}
+	if got := sanitizeURL("pkg:npm/lodash@4.17.21"); got != "pkg:npm/lodash@4.17.21" {
+		t.Fatalf("sanitizeURL(purl) = %q, want pkg:npm/lodash@4.17.21", got)
 	}
 }

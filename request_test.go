@@ -57,4 +57,27 @@ func TestParseRequestAcceptsMinimalValidRequest(t *testing.T) {
 	if request.Claim.InstanceID != "security-alert-primary" {
 		t.Fatalf("InstanceID = %q, want security-alert-primary", request.Claim.InstanceID)
 	}
+
+	// Padded protocol_version is accepted by stdio.RequireProtocol.
+	padded := strings.Replace(base, sdk.ProtocolVersionV1Alpha1, "  "+sdk.ProtocolVersionV1Alpha1+"  ", 1)
+	if _, err := ParseRequest(stringReader(padded)); err != nil {
+		t.Fatalf("ParseRequest(padded protocol) error = %v", err)
+	}
+	// Trailing malformed trailer and unsupported protocol fail closed.
+	if _, err := ParseRequest(stringReader(base + " not-json")); err == nil {
+		t.Fatal("ParseRequest(malformed trailer) = nil, want error")
+	}
+	for _, badProto := range []string{"collector-sdk/v99", "  collector-sdk/v99  "} {
+		_, err := ParseRequest(stringReader(strings.Replace(base, sdk.ProtocolVersionV1Alpha1, badProto, 1)))
+		want := `protocol_version "` + badProto + `" is unsupported`
+		if err == nil || err.Error() != want {
+			t.Fatalf("ParseRequest(protocol=%q) error = %v, want %q", badProto, err, want)
+		}
+	}
+	contractMismatch := strings.ReplaceAll(base, sdk.ProtocolVersionV1Alpha1, "collector-sdk/v99")
+	contractMismatch = strings.Replace(contractMismatch, "collector-sdk/v99", sdk.ProtocolVersionV1Alpha1, 1)
+	if _, err := ParseRequest(stringReader(contractMismatch)); err == nil ||
+		err.Error() != `contract protocol_version "collector-sdk/v99" is unsupported` {
+		t.Fatalf("ParseRequest(contract protocol mismatch) error = %v, want exact unsupported contract protocol_version", err)
+	}
 }
