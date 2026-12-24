@@ -6,6 +6,8 @@ package securityalert
 import (
 	"net/url"
 	"strings"
+
+	"github.com/eshu-hq/eshu-sdk/collector/urlredact"
 )
 
 // sanitizeURL strips credentials from a source or provider URL before it
@@ -29,7 +31,7 @@ func sanitizeURL(raw string) string {
 		// Not hierarchical, so User can be nil with a credential in plain
 		// sight (`svc:SECRET@host/x` keeps it in Opaque). Ask net/url about
 		// the authority spelling and drop the value when it carries userinfo.
-		if carriesUserinfo(trimmed) {
+		if urlredact.CarriesUserinfo(trimmed) {
 			return ""
 		}
 		return trimmed
@@ -54,43 +56,4 @@ func isSensitiveQueryKey(key string) bool {
 	default:
 		return false
 	}
-}
-
-// carriesUserinfo reports whether value embeds a credential in userinfo
-// position under any reading net/url accepts: the direct parse, or the
-// authority re-parse when an opaque body is shaped like an authority. An
-// unparseable value reports true — nothing can prove a string
-// credential-free when it cannot be taken apart — so a fail-closed caller
-// drops or refuses it.
-func carriesUserinfo(value string) bool {
-	parsed, err := url.Parse(value)
-	if err != nil {
-		return true
-	}
-	if parsed.User != nil {
-		return true
-	}
-	if !opaqueHasAuthority(parsed.Opaque) {
-		return false
-	}
-	authority, err := url.Parse("//" + value)
-	if err != nil {
-		return true
-	}
-	return authority.User != nil
-}
-
-// opaqueHasAuthority reports whether an opaque URL body is shaped like an
-// authority (an "@" ahead of the first "/"), the only shape for which the
-// re-parse can reveal userinfo. Values like `mcp:tool/name` or purls such as
-// `pkg:npm/lodash@4.17.21` carry no userinfo under any reading.
-func opaqueHasAuthority(opaque string) bool {
-	if opaque == "" {
-		return false
-	}
-	authority := opaque
-	if slash := strings.IndexByte(opaque, '/'); slash >= 0 {
-		authority = opaque[:slash]
-	}
-	return strings.IndexByte(authority, '@') >= 0
 }

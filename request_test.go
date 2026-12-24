@@ -57,4 +57,17 @@ func TestParseRequestAcceptsMinimalValidRequest(t *testing.T) {
 	if request.Claim.InstanceID != "security-alert-primary" {
 		t.Fatalf("InstanceID = %q, want security-alert-primary", request.Claim.InstanceID)
 	}
+
+	// Padded protocol_version is accepted by stdio.RequireProtocol.
+	padded := strings.Replace(base, sdk.ProtocolVersionV1Alpha1, "  "+sdk.ProtocolVersionV1Alpha1+"  ", 1)
+	if _, err := ParseRequest(stringReader(padded)); err != nil {
+		t.Fatalf("ParseRequest(padded protocol) error = %v", err)
+	}
+	// Trailing malformed trailer and unsupported protocol fail closed.
+	if _, err := ParseRequest(stringReader(base + " not-json")); err == nil {
+		t.Fatal("ParseRequest(malformed trailer) = nil, want error")
+	}
+	if _, err := ParseRequest(stringReader(strings.Replace(base, sdk.ProtocolVersionV1Alpha1, "collector-sdk/v99", 1))); err == nil {
+		t.Fatal("ParseRequest(unsupported protocol) = nil, want error")
+	}
 }

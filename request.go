@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/stdio"
 )
 
 // MaxRequestBytes caps the stdin request document. The host sends one claim
@@ -39,18 +40,12 @@ func ParseRequest(r io.Reader) (Request, error) {
 	if len(raw) > MaxRequestBytes {
 		return Request{}, fmt.Errorf("request exceeds %d bytes", MaxRequestBytes)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
 	var request Request
-	if err := decoder.Decode(&request); err != nil {
+	if err := stdio.DecodeRequest(bytes.NewReader(raw), &request); err != nil {
 		return Request{}, fmt.Errorf("decode request: %s", decodeReason(err))
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return Request{}, errors.New("decode request: trailing JSON value")
-	}
-	if strings.TrimSpace(request.ProtocolVersion) != sdk.ProtocolVersionV1Alpha1 {
-		return Request{}, fmt.Errorf("protocol_version %q is unsupported", request.ProtocolVersion)
+	if err := stdio.RequireProtocol(request.ProtocolVersion, sdk.ProtocolVersionV1Alpha1); err != nil {
+		return Request{}, err
 	}
 	if strings.TrimSpace(request.Contract.ProtocolVersion) != "" &&
 		strings.TrimSpace(request.Contract.ProtocolVersion) != sdk.ProtocolVersionV1Alpha1 {

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/seed"
 
 	collector "github.com/eshu-hq/eshu-collector-security-alerts"
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
@@ -298,10 +300,10 @@ func TestSeedStampsImageRef(t *testing.T) {
 
 	envDest := t.TempDir()
 	var envStdout bytes.Buffer
-	env := map[string]string{imageRefEnv: ref + "\n"}
+	env := map[string]string{seed.ImageRefEnv: ref + "\n"}
 	if err := run(context.Background(), []string{"seed", "--dest", envDest},
 		strings.NewReader(""), &envStdout, io.Discard, getenv(env), time.Now, nil); err != nil {
-		t.Fatalf("run(seed with $%s) error = %v", imageRefEnv, err)
+		t.Fatalf("run(seed with $%s) error = %v", seed.ImageRefEnv, err)
 	}
 	envManifest, err := os.ReadFile(filepath.Join(envDest, "manifest.yaml"))
 	if err != nil {
@@ -314,10 +316,30 @@ func TestSeedStampsImageRef(t *testing.T) {
 	badDest := t.TempDir()
 	var badStdout bytes.Buffer
 	if err := run(context.Background(), []string{"seed", "--dest", badDest, "--image-ref", "not-a-digest"},
-		strings.NewReader(""), &badStdout, io.Discard, getenv(nil), time.Now, nil); err == nil {
-		t.Fatal("run(seed --image-ref bogus) error = nil, want non-nil")
+		strings.NewReader(""), &badStdout, io.Discard, getenv(nil), time.Now, nil); !errors.Is(err, seed.ErrInvalidImageRef) {
+		t.Fatalf("run(seed --image-ref bogus) error = %v, want ErrInvalidImageRef", err)
 	}
 	if entries, err := os.ReadDir(badDest); err != nil || len(entries) != 0 {
 		t.Fatalf("malformed image reference wrote files into %s", badDest)
 	}
+
+	// SDK seed.Run sentinels & failing stdout writer.
+	for _, badArgs := range [][]string{{"seed"}, {"seed", "--unknown"}, {"seed", "--dest", t.TempDir(), "extra"}} {
+		if err := run(context.Background(), badArgs, strings.NewReader(""), &badStdout, io.Discard, getenv(nil), time.Now, nil); !errors.Is(err, seed.ErrUsage) {
+			t.Fatalf("run(%v) error = %v, want ErrUsage", badArgs, err)
+		}
+	}
+	if _, err := seed.StampImageRef([]byte("kind: ComponentPackage\n"), ref); !errors.Is(err, seed.ErrManifestImage) {
+		t.Fatalf("StampImageRef(no image) error = %v, want ErrManifestImage", err)
+	}
+	if err := run(context.Background(), []string{"seed", "--dest", t.TempDir()},
+		strings.NewReader(""), failingSeedStdout{}, io.Discard, getenv(nil), time.Now, nil); err == nil {
+		t.Fatal("run(seed) with failing stdout error = nil, want error")
+	}
+}
+
+type failingSeedStdout struct{}
+
+func (failingSeedStdout) Write([]byte) (int, error) {
+	return 0, errors.New("stdout write failed")
 }
