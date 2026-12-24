@@ -6,8 +6,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -219,7 +221,8 @@ func TestRunFailsExpiredClaimRetryable(t *testing.T) {
 }
 
 // TestRunRejectsMalformedInput proves protocol failures exit non-zero with no
-// result on stdout: an unknown argument and a non-JSON request.
+// result on stdout: an unknown argument, a non-JSON request, and an
+// unsupported protocol_version (preserving exact error text).
 func TestRunRejectsMalformedInput(t *testing.T) {
 	t.Parallel()
 
@@ -240,37 +243,113 @@ func TestRunRejectsMalformedInput(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatal("malformed request wrote a result to stdout")
 	}
+
+	unsupported := strings.Replace(
+		claimJSON(t, "security-alert:github:example-org/example-repo"),
+		sdk.ProtocolVersionV1Alpha1, "collector-sdk/v99", 1,
+	)
+	var protoStdout, protoStderr bytes.Buffer
+	err := run(context.Background(), nil, strings.NewReader(unsupported),
+		&protoStdout, &protoStderr, getenv(nil), time.Now, stubFactory(nil))
+	if want := `protocol_version "collector-sdk/v99" is unsupported`; err == nil || err.Error() != want {
+		t.Fatalf("unsupported protocol: run() error = %v, want %q", err, want)
+	}
+	if protoStdout.Len() != 0 {
+		t.Fatal("unsupported protocol wrote a result to stdout")
+	}
 }
 
 // TestSeedWritesBinaryAndManifest runs the seed subcommand into a temp dir
-// and asserts the binary is executable and the manifest matches the embedded
-// one.
+// and asserts the binary (0755) and manifest (0644) match the documented
+// contract, with atomic/idempotent stdout report lines across a re-run.
 func TestSeedWritesBinaryAndManifest(t *testing.T) {
 	t.Parallel()
 
+	if seed.ImageRefEnv != "COLLECTOR_IMAGE_REF" {
+		t.Fatalf("seed.ImageRefEnv = %q, want %q", seed.ImageRefEnv, "COLLECTOR_IMAGE_REF")
+	}
+
 	dest := t.TempDir()
-	var stdout bytes.Buffer
+	var firstStdout bytes.Buffer
 	if err := run(context.Background(), []string{"seed", "--dest", dest},
-		strings.NewReader(""), &stdout, io.Discard, getenv(nil), time.Now, nil); err != nil {
+		strings.NewReader(""), &firstStdout, io.Discard, getenv(nil), time.Now, nil); err != nil {
 		t.Fatalf("run(seed) error = %v", err)
 	}
-	binary := filepath.Join(dest, "collector")
-	info, err := os.Stat(binary)
+	binaryPath := filepath.Join(dest, "collector")
+	binaryInfo, err := os.Stat(binaryPath)
 	if err != nil {
 		t.Fatalf("seeded binary missing: %v", err)
 	}
-	if info.Mode().Perm()&0o111 == 0 {
-		t.Fatalf("seeded binary %s is not executable", binary)
+	if got := binaryInfo.Mode().Perm(); got != 0o755 {
+		t.Fatalf("seeded binary %s perm = %04o, want 0755", binaryPath, got)
 	}
-	manifest, err := os.ReadFile(filepath.Join(dest, "manifest.yaml"))
+	binaryBytes, err := os.ReadFile(binaryPath)
+	if err != nil {
+		t.Fatalf("read seeded binary: %v", err)
+	}
+	binarySum := sha256.Sum256(binaryBytes)
+
+	manifestPath := filepath.Join(dest, "manifest.yaml")
+	manifestInfo, err := os.Stat(manifestPath)
 	if err != nil {
 		t.Fatalf("seeded manifest missing: %v", err)
+	}
+	if got := manifestInfo.Mode().Perm(); got != 0o644 {
+		t.Fatalf("seeded manifest %s perm = %04o, want 0644", manifestPath, got)
+	}
+	manifest, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read seeded manifest: %v", err)
 	}
 	if !bytes.Equal(manifest, collector.ManifestYAML) {
 		t.Fatal("seeded manifest differs from the embedded manifest")
 	}
-	if !strings.HasPrefix(stdout.String(), "seeded ") {
-		t.Fatalf("seed printed %q, want a seeded summary line", stdout.String())
+	manifestSum := sha256.Sum256(manifest)
+
+	wantFirst := fmt.Sprintf(
+		"seeded collector sha256:%x changed=true\nseeded manifest.yaml sha256:%x changed=true\n",
+		binarySum, manifestSum,
+	)
+	if firstStdout.String() != wantFirst {
+		t.Fatalf("first seed stdout = %q, want %q", firstStdout.String(), wantFirst)
+	}
+
+	var secondStdout bytes.Buffer
+	if err := run(context.Background(), []string{"seed", "--dest", dest},
+		strings.NewReader(""), &secondStdout, io.Discard, getenv(nil), time.Now, nil); err != nil {
+		t.Fatalf("second run(seed) error = %v", err)
+	}
+	wantSecond := fmt.Sprintf(
+		"seeded collector sha256:%x changed=false\nseeded manifest.yaml sha256:%x changed=false\n",
+		binarySum, manifestSum,
+	)
+	if secondStdout.String() != wantSecond {
+		t.Fatalf("second seed stdout = %q, want %q", secondStdout.String(), wantSecond)
+	}
+	// Wrong permissions on identical bytes are repaired atomically and reported changed=true.
+	if err := os.Chmod(manifestPath, 0o600); err != nil {
+		t.Fatalf("chmod seeded manifest: %v", err)
+	}
+	var thirdStdout bytes.Buffer
+	if err := run(context.Background(), []string{"seed", "--dest", dest},
+		strings.NewReader(""), &thirdStdout, io.Discard, getenv(nil), time.Now, nil); err != nil {
+		t.Fatalf("third run(seed) error = %v", err)
+	}
+	repairedInfo, err := os.Stat(manifestPath)
+	if err != nil || repairedInfo.Mode().Perm() != 0o644 {
+		t.Fatalf("repaired manifest = (%v, %v), want mode 0644", repairedInfo, err)
+	}
+	wantThird := fmt.Sprintf(
+		"seeded collector sha256:%x changed=false\nseeded manifest.yaml sha256:%x changed=true\n",
+		binarySum, manifestSum,
+	)
+	if thirdStdout.String() != wantThird {
+		t.Fatalf("third seed stdout = %q, want %q", thirdStdout.String(), wantThird)
+	}
+
+	entries, err := os.ReadDir(dest)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("dest entries = (%d, %v), want exactly collector and manifest.yaml with no leftover temp files", len(entries), err)
 	}
 }
 
@@ -300,10 +379,10 @@ func TestSeedStampsImageRef(t *testing.T) {
 
 	envDest := t.TempDir()
 	var envStdout bytes.Buffer
-	env := map[string]string{seed.ImageRefEnv: ref + "\n"}
+	env := map[string]string{"COLLECTOR_IMAGE_REF": ref + "\n"}
 	if err := run(context.Background(), []string{"seed", "--dest", envDest},
 		strings.NewReader(""), &envStdout, io.Discard, getenv(env), time.Now, nil); err != nil {
-		t.Fatalf("run(seed with $%s) error = %v", seed.ImageRefEnv, err)
+		t.Fatalf("run(seed with $COLLECTOR_IMAGE_REF) error = %v", err)
 	}
 	envManifest, err := os.ReadFile(filepath.Join(envDest, "manifest.yaml"))
 	if err != nil {
