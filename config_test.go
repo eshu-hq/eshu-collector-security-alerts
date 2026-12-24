@@ -107,8 +107,8 @@ func TestParseSettingsRequiresTargets(t *testing.T) {
 
 // TestParseSettingsAcceptsLiveActivationEnvelope proves the host contract:
 // the activation config block arrives verbatim, including the shared
-// host-level limits stanza, with no grant material. This mirrors the literal
-// ops-qa activation (eshu-hq/eshu#8866); rejecting it fails production closed.
+// host-level limits stanza, with no grant material. This mirrors a real
+// host activation (eshu-hq/eshu#8866); rejecting it fails production closed.
 func TestParseSettingsAcceptsLiveActivationEnvelope(t *testing.T) {
 	t.Parallel()
 
@@ -122,17 +122,17 @@ func TestParseSettingsAcceptsLiveActivationEnvelope(t *testing.T) {
 		"targets": []any{
 			map[string]any{
 				"provider": "github_dependabot", "scope": "repository",
-				"scope_id":   "security-alert:github:boatsgroup/iac-eks-eshu",
-				"repository": "boatsgroup/iac-eks-eshu", "token_env": "GITHUB_TOKEN",
+				"scope_id":   "security-alert:github:example-org/sample-gitops",
+				"repository": "example-org/sample-gitops", "token_env": "GITHUB_TOKEN",
 				"max_pages": float64(5), "repository_alert_limit": float64(100),
-				"allowed_repositories": []any{"boatsgroup/iac-eks-eshu"},
+				"allowed_repositories": []any{"example-org/sample-gitops"},
 			},
 		},
 		"limits": map[string]any{
 			"maxRecordsPerClaim": float64(50000), "maxPayloadBytes": float64(1048576),
 			"maxResultBytes": float64(3145728), "claimTimeoutSeconds": float64(300),
 		},
-	}, getenv, "security-alert:github:boatsgroup/iac-eks-eshu")
+	}, getenv, "security-alert:github:example-org/sample-gitops")
 	if err != nil {
 		t.Fatalf("parseSettings(live envelope) error = %v", err)
 	}
