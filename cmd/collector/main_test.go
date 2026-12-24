@@ -354,12 +354,13 @@ func TestSeedWritesBinaryAndManifest(t *testing.T) {
 }
 
 // TestSeedStampsImageRef proves --image-ref (and the COLLECTOR_IMAGE_REF
-// fallback) replaces the placeholder digest, and that a malformed reference
-// fails before any file is written.
+// fallback) replaces the placeholder digest, --image-ref wins when both are
+// set, and a malformed reference fails before any file is written.
 func TestSeedStampsImageRef(t *testing.T) {
 	t.Parallel()
 
 	ref := "ghcr.io/eshu-hq/eshu-collector-security-alerts@sha256:" + strings.Repeat("a", 64)
+	envRef := "ghcr.io/eshu-hq/eshu-collector-security-alerts@sha256:" + strings.Repeat("b", 64)
 	dest := t.TempDir()
 	var stdout bytes.Buffer
 	if err := run(context.Background(), []string{"seed", "--dest", dest, "--image-ref", ref},
@@ -379,7 +380,7 @@ func TestSeedStampsImageRef(t *testing.T) {
 
 	envDest := t.TempDir()
 	var envStdout bytes.Buffer
-	env := map[string]string{"COLLECTOR_IMAGE_REF": ref + "\n"}
+	env := map[string]string{"COLLECTOR_IMAGE_REF": envRef + "\n"}
 	if err := run(context.Background(), []string{"seed", "--dest", envDest},
 		strings.NewReader(""), &envStdout, io.Discard, getenv(env), time.Now, nil); err != nil {
 		t.Fatalf("run(seed with $COLLECTOR_IMAGE_REF) error = %v", err)
@@ -388,8 +389,25 @@ func TestSeedStampsImageRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(envManifest), ref) {
+	if !strings.Contains(string(envManifest), envRef) {
 		t.Fatal("seeded manifest does not carry the environment image reference")
+	}
+
+	flagWinsDest := t.TempDir()
+	var flagWinsStdout bytes.Buffer
+	if err := run(context.Background(), []string{"seed", "--dest", flagWinsDest, "--image-ref", ref},
+		strings.NewReader(""), &flagWinsStdout, io.Discard, getenv(env), time.Now, nil); err != nil {
+		t.Fatalf("run(seed --image-ref with $COLLECTOR_IMAGE_REF) error = %v", err)
+	}
+	flagWinsManifest, err := os.ReadFile(filepath.Join(flagWinsDest, "manifest.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(flagWinsManifest), ref) {
+		t.Fatal("seeded manifest does not carry the --image-ref reference when $COLLECTOR_IMAGE_REF is set")
+	}
+	if strings.Contains(string(flagWinsManifest), envRef) {
+		t.Fatal("seeded manifest carries $COLLECTOR_IMAGE_REF instead of --image-ref")
 	}
 
 	badDest := t.TempDir()
