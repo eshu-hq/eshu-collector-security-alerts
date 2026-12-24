@@ -35,9 +35,9 @@ const KindCodeScanningAlert = factschema.FactKindSecurityAlertCodeScanningAlert
 const KindSecretScanningAlert = factschema.FactKindSecurityAlertSecretScanningAlert
 
 // KindScanningCoverage identifies one per-(alert_kind, provider) scanning
-// collection coverage verdict for a generation (eshu-hq/eshu#13065). It is
-// emitted for every enabled scanning surface, including a proven-complete
-// zero-alert read, so the host can tell an empty census from no evidence.
+// collection coverage verdict for a generation. It is emitted for every
+// enabled scanning surface, including a proven-complete zero-alert read, so
+// the host can tell an empty census from no evidence.
 const KindScanningCoverage = factschema.FactKindSecurityAlertScanningCoverage
 
 // EmittedKinds returns every fact kind this producer may emit, in the order

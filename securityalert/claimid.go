@@ -18,8 +18,8 @@ var fallbackClaimSequence uint64
 // the claim to this producer family.
 //
 // Host-wiring home: only the unit test calls newClaimID in this repo. The
-// host service wires it to claim acquisition (the in-tree service.go
-// newClaimID equivalent) at cutover; see README "Deferred to the host".
+// host service wires it to claim acquisition at cutover; see
+// docs/concepts/README.md.
 func newClaimID() string {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err == nil {

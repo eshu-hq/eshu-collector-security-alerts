@@ -15,8 +15,8 @@ import (
 // surfaceUnavailableWarning returns the unavailable warning code of one
 // scanning surface when the provider reported it unavailable this claim, or
 // "" otherwise. It is the single source of truth for unavailable detection:
-// the TrustedDeletion withholding in result.go (#9072) and the per-surface
-// scanning_coverage verdict (#13065) both derive from it.
+// the TrustedDeletion withholding in result.go and the per-surface
+// scanning_coverage verdict both derive from it.
 func surfaceUnavailableWarning(warnings map[string]int, code bool) string {
 	if code {
 		if warnings[warningCodeScanningUnavailable] > 0 {
@@ -100,13 +100,13 @@ func scanningSurfaceSourceURI(target TargetConfig, code bool) string {
 }
 
 // newScanningCoverageFact builds the security_alert.scanning_coverage verdict
-// of one enabled scanning surface (eshu-hq/eshu#13065); a disabled surface
-// emits none. Only a proven-complete read (present coverage, not truncated,
-// no incomplete reasons, not unavailable, no skipped invalid alert) earns a
-// complete verdict, whether it emitted zero alerts or many. An unavailable
-// surface and every truncated, fan-out-incomplete, or invalid-skipped read
-// stay incomplete with their bounded reasons. Non-unavailable provider
-// failures never reach here: collectScanning fails the claim first.
+// of one enabled scanning surface; a disabled surface emits none. Only a
+// proven-complete read (present coverage, not truncated, no incomplete
+// reasons, not unavailable, no skipped invalid alert) earns a complete
+// verdict, whether it emitted zero alerts or many. An unavailable surface and
+// every truncated, fan-out-incomplete, or invalid-skipped read stay
+// incomplete with their bounded reasons. Non-unavailable provider failures
+// never reach here: collectScanning fails the claim first.
 func newScanningCoverageFact(
 	ctx EnvelopeContext,
 	target TargetConfig,

@@ -121,7 +121,7 @@ func TestCollectEmitsValidatorCleanResult(t *testing.T) {
 // reads. The host derives its result line (extension_status.fact_count) and
 // eshu_dp_component_extension_reported_facts_total from status.fact_count, not
 // from len(Facts), so a complete result with no status row reports zero facts
-// while the same claim commits all of them (eshu-hq/eshu#9289).
+// while the same claim commits all of them.
 func TestCollectCompleteResultReportsFactCountInStatus(t *testing.T) {
 	t.Parallel()
 

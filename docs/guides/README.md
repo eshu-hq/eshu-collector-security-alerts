@@ -1,6 +1,6 @@
 # Guides
 
-Step-by-step help for the jobs you'll actually do with this collector. Each one assumes you've skimmed [getting started](../getting-started/README.md).
+Step-by-step help for the jobs you'll actually do with this collector. Each one assumes you've skimmed the [README](../../README.md) and [concepts](../concepts/README.md).
 
 ## Seed it into a component folder
 
@@ -29,5 +29,3 @@ If a feed never produces facts, check the scope pairing first: the one target's 
 Releases run from `.github/workflows/release.yml` on every push to `main` and on version tags (`vMAJOR.MINOR.PATCH`, with an optional pre-release suffix). Nothing runs for a pull request, and the workflow deploys nothing. A `main` push publishes the moving `main`, `latest`, and `sha-<full-sha>` image tags. Use moving tags only where floating is intended, and pin real deployments to digests.
 
 To publish a version: set `metadata.version` in `manifest.yaml`, merge to `main`, then tag that commit `v<version>` and push the tag. A tag on any other commit, or one that doesn't match the manifest version, publishes nothing. The workflow builds `linux/amd64`, pushes the image, writes the digest to the job summary, signs it with cosign (keyless), and attaches build-provenance and SBOM attestations. Copy the `@sha256:<digest>` reference from the job summary into the activation's seed image.
-
-Extraction background: [eshu-hq/eshu#8866](https://github.com/eshu-hq/eshu/issues/8866).

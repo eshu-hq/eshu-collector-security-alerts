@@ -13,11 +13,11 @@ import (
 	"github.com/eshu-hq/eshu-sdk/collector/transport"
 )
 
-// Shard and retirement markers. The extracted producer never expands shards
-// or answers retirement claims: cross-claim position and retirement stay
-// host-owned (see README "Deferred to the host"). A configured scope_id
-// carrying a marker is rejected at construction; a claim naming one fails
-// closed as an unconfigured scope.
+// Shard and retirement markers. This producer never expands shards or
+// answers retirement claims: durable continuation and retirement stay
+// host-owned (see docs/concepts/README.md). A configured scope_id carrying a
+// marker is rejected at construction; a claim naming one fails closed as an
+// unconfigured scope.
 const (
 	shardMarker      = "#shard-"
 	retirementMarker = "#retire"
@@ -177,8 +177,8 @@ type targetRuntime struct {
 // ClaimedSource resolves host claims into source facts. It owns target
 // validation, normalization, envelope construction, and source-local failure
 // classification only: admission, projection, persistence, claim mutation,
-// fencing, and the status read stay core-owned. Every Collect call enforces
-// the core-issued producer grant first and fails closed without one.
+// fencing, and the status read stay core-owned. Authorization is
+// host-enforced at emission; ClaimedSource carries no grant material.
 type ClaimedSource struct {
 	collectorInstanceID string
 	targets             map[string]targetRuntime

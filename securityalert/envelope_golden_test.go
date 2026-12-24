@@ -15,9 +15,9 @@ import (
 // (security-alert:github:example-org/example-repo, alert 42,
 // generation-9). Oracle: eshu-hq/eshu
 // go/internal/collector/securityalerts/envelope.go
-// (func NewGitHubDependabotAlertEnvelope; census locked in
-// eshu-hq/eshu#9162). Regenerate by running that constructor against
-// the fixture below and copying the stable key and wire payload here.
+// (func NewGitHubDependabotAlertEnvelope). Regenerate by running that
+// constructor against the fixture below and copying the stable key and wire
+// payload here.
 //
 // Until regeneration is automated, this test pins self-consistency
 // with that transcription, not live byte-identity with the in-tree

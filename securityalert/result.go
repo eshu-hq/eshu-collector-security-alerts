@@ -34,7 +34,7 @@ func (s *ClaimedSource) result(
 	// eshu_dp_component_extension_reported_facts_total from status.fact_count,
 	// never from len(Facts), so a complete result carries a complete status that
 	// reports the facts it emits. Without it the host logs fact_count=0 for a
-	// claim that commits every fact (eshu-hq/eshu#9289).
+	// claim that commits every fact.
 	statuses := []collector.Status{{
 		Class:     collector.StatusComplete,
 		FactCount: len(facts),

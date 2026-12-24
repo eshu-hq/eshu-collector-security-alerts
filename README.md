@@ -1,7 +1,5 @@
 # eshu-collector-security-alerts
 
-Status: pre-release. Please don't rely on it in production yet.
-
 Dependabot already watches your repositories for packages with known flaws, and code scanning and secret scanning watch the code itself. This collector reads those alerts for one repository, or across one organization, and hands Eshu a checked summary of what's flagged, open or closed. It only ever reads GitHub. Dismissing or fixing an alert is still a human's job, in GitHub.
 
 What you get:
@@ -40,10 +38,9 @@ Start at the [documentation index](docs/README.md) if you'd like a map, or jump 
 
 | Guide | What you will find |
 | --- | --- |
-| [Getting started](docs/getting-started/README.md) | The fastest honest path from a fresh checkout to something working |
 | [Concepts](docs/concepts/README.md) | What it collects, how a claim plays out, and a worked example from the fixtures |
 | [Guides](docs/guides/README.md) | Seeding, operating, and troubleshooting, plus how releases work |
-| [Configuration reference](docs/reference/configuration.md) | Every config key, credentials, and the size limits |
+| [Configuration reference](docs/reference/configuration.md) | Every config key, credentials and permissions, and the size limits |
 | [Fact kinds reference](docs/reference/facts.md) | Every fact kind it can return, mirroring the manifest |
 | [Architecture](docs/architecture/README.md) | Where it sits inside Eshu, what it's made of, and the versions it pins |
 | [Diagrams](docs/diagrams/README.md) | System context, claim lifecycle, and deployment, each with a text version |
@@ -58,9 +55,8 @@ Start at the [documentation index](docs/README.md) if you'd like a map, or jump 
 
 ## Development
 
-Run `make ci` and you're running the same lint, test, and race checks that CI runs.
-The [contributing guide](docs/contributing/README.md) covers setup in a bit more detail,
-including the tools you'll want installed first.
+Run `make ci` to run the same lint, test, and race checks that CI runs, or `go run ./cmd/collector < request.json > result.json` to exercise one claim locally from a file.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for toolchain versions, lint rules, and coverage requirements.
 
 ## Contributing, security, and license
 

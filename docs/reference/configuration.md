@@ -17,10 +17,10 @@ The file has three parts. `host` names the job identity Eshu plans, `process` sa
 | `max_fanout_repositories` | `org` targets only: most per-repository follow-up reads per claim after a truncated org read. Zero selects the default (100); the satellite refuses values above 1000 |
 | `fanout_rotation_seconds` | `org` targets only: how long one fan-out window stays current when the fan-out set is larger than `max_fanout_repositories`. Zero selects 3600; allowed range 60 to 604800. Set it to the claim cadence. See Resumable fan-out below |
 | `dependabot_states` | Dependabot alert states to collect: any of `open`, `fixed`, `dismissed`, `auto_dismissed`. Empty selects all four; an unknown state fails closed as `invalid_config`. Facts record the filter in `collection_state_filter` |
-| `code_scanning_alerts` | `true` opts the target into GitHub code scanning collection (`security_alert.code_scanning_alert`). Defaults to false. The token needs code scanning read access |
-| `secret_scanning_alerts` | `true` opts the target into metadata-only GitHub secret scanning collection (`security_alert.secret_scanning_alert`). Defaults to false. The token needs secret scanning read access. Raw secret values are never requested or emitted |
-| `api_base_url` | GitHub API address, for example `https://api.github.com` |
-| `repository_alert_limit`, `max_pages` | Most alerts to return per page (1 to 100, default 100); most pages to fetch per read (1 to 100, default 10) |
+| `code_scanning_alerts` | `true` opts the target into GitHub code scanning collection (`security_alert.code_scanning_alert` and `security_alert.scanning_coverage`). Defaults to false. The token needs `Code scanning alerts: Read-only` access |
+| `secret_scanning_alerts` | `true` opts the target into metadata-only GitHub secret scanning collection (`security_alert.secret_scanning_alert` and `security_alert.scanning_coverage`). Defaults to false. The token needs `Secret scanning alerts: Read-only` access. Raw secret values are never requested or emitted |
+| `api_base_url` | GitHub API address, default `https://api.github.com` |
+| `repository_alert_limit`, `max_pages` | Most alerts to return per page (`1` to `100`; omitted or `0` selects default `100`); most pages to fetch per read (`1` to `100`; omitted or `0` selects default `10`) |
 | `source_uri` | Optional provenance address recorded on facts |
 
 `config.limits` carries the shared host-level caps (`maxRecordsPerClaim`, `maxPayloadBytes`, `maxResultBytes`, `claimTimeoutSeconds`), and the host enforces them. One practical note: a large organization read can pass the host's default 4 MiB output cap, so raise `process.stdout_limit_bytes` together with your per-claim expectations, as the example does.
@@ -37,6 +37,18 @@ With `host_minted`, the host mints a fresh GitHub App installation token per cla
 
 Direct `github_app` targets aren't served by this binary. Minting installation tokens is host-owned and no mint callback crosses the request boundary, so such a target fails at config parse. Use `host_minted` for GitHub App setups. Either way, token values never appear in facts, logs, or status messages. Errors name the variable or key, never the value.
 
+### Minimum GitHub permissions
+
+This collector only issues `GET` requests (with `Accept: application/vnd.github+json` and `X-GitHub-Api-Version: 2022-11-28`) and never writes to GitHub. Grant only the read-only permissions for the surfaces you enable:
+
+| Surface | Config toggle | Endpoints read | Fine-grained PAT / GitHub App (read-only) | Classic PAT scope |
+| --- | --- | --- | --- | --- |
+| Dependabot alerts | Always enabled | `GET /repos/{owner}/{repo}/dependabot/alerts`, `GET /orgs/{org}/dependabot/alerts` | `Dependabot alerts: Read-only` | `security_events` (or `public_repo` for public repos) |
+| Code scanning alerts | `code_scanning_alerts: true` | `GET /repos/{owner}/{repo}/code-scanning/alerts`, `GET /orgs/{org}/code-scanning/alerts` | `Code scanning alerts: Read-only` | `security_events` (or `public_repo` for public repos) |
+| Secret scanning alerts | `secret_scanning_alerts: true` | `GET /repos/{owner}/{repo}/secret-scanning/alerts?hide_secret=true`, `GET /orgs/{org}/secret-scanning/alerts?hide_secret=true` | `Secret scanning alerts: Read-only` | `security_events` (or `repo` for private repos) |
+
+A surface GitHub reports as disabled, unlicensed, or absent (`404` or a disabled-surface `403`) is recorded as a warning rather than failing the claim, whereas a credential lacking the required permission fails the claim as `auth_denied`.
+
 ## Time and size limits
 
 Eshu gives each claim a deadline. The collector stops starting new GitHub calls shortly before it (the smaller of 2 seconds or 5% of the time left) and returns `retryable` with failure class `claim_deadline_exceeded` and no facts, instead of being killed mid-request or storing a half-finished read. A claim that arrives with no time left fails the same way at once, before any GitHub call.
@@ -45,7 +57,7 @@ Read size is bounded by `repository_alert_limit` and `max_pages` (default 10 pag
 
 ## Complete generations and warnings
 
-A claim that read every enabled surface to the end returns `complete` and sets `trusted_deletion` on its generation, attesting that an empty or shrunken successor is legitimate. Any read gap (a page bound, a fan-out cap or failure, a truncated org window) returns `partial` without that attestation.
+A claim that read every enabled surface to the end returns `complete` and sets `trusted_deletion` on its generation, attesting that an empty or shrunken successor is legitimate. Any read gap (a page bound, a fan-out cap or failure, a truncated org window) returns `partial` without that attestation. If an enabled scanning surface is reported unavailable (`code_scanning_unavailable` or `secret_scanning_unavailable`), the claim still returns `complete` with a warning status, but `trusted_deletion` is withheld so a transient licensing or permission response cannot wipe prior facts for that surface.
 
 Some exclusions are deterministic rather than read gaps, so they keep a complete run complete and ride on a separate warning status instead:
 

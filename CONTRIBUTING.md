@@ -48,5 +48,5 @@ fails when one failed; legitimately skipped lanes are fine.
 
 All actions are SHA-pinned; PR lanes use `contents: read`, need no
 secrets, and cancel superseded runs per PR. Releasing is documented in
-the README ("Releasing"); `release.yml` triggers are out of scope for
-CI changes.
+[docs/guides/README.md](docs/guides/README.md#release-a-new-version);
+`release.yml` triggers are out of scope for CI changes.

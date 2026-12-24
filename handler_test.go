@@ -193,7 +193,7 @@ func TestHandleDeniesMissingTargetsWithoutProviderContact(t *testing.T) {
 // TestHandleRejectsUnknownScope fails a claim whose scope no configured target
 // serves as terminal invalid_config with the target_scope_mismatch reason: an
 // activation plans exactly one scope, so no other claim will ever cover the
-// configured target and a retry cannot help (eshu-hq/eshu#9289).
+// configured target and a retry cannot help.
 func TestHandleRejectsUnknownScope(t *testing.T) {
 	t.Parallel()
 

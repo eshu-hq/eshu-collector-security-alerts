@@ -8,10 +8,10 @@ Where this collector sits, and what it talks to.
 
 ```mermaid
 flowchart LR
-  A["GitHub Dependabot alerts"] --> B["This collector"] --> C["Eshu host process"] --> D["Eshu core"]
+  A["GitHub Dependabot, code scanning, and secret scanning alerts"] --> B["This collector"] --> C["Eshu host process"] --> D["Eshu core"]
 ```
 
-In words: GitHub Dependabot alerts feed this collector, the collector hands its result to the Eshu host process, and the host passes checked facts on to Eshu core. The collector never talks to Eshu's database directly. Everything it knows leaves through that one result.
+In words: GitHub Dependabot, code scanning, and secret scanning alerts feed this collector, the collector hands its result to the Eshu host process, and the host passes checked facts on to Eshu core. The collector never talks to Eshu's database directly. Everything it knows leaves through that one result.
 
 ## Claim lifecycle
 

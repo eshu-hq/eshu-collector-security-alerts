@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// Extraction PREP mirror (eshu-hq/eshu #8866 AC3, extracted path): the
+// Extraction PREP mirror (extracted path): the
 // contracts the extracted collector preserves — admission at schema 1.0.0,
 // stable keys, generation binding, and credential stripping — proved against
 // the ported constructors, including hostile inputs. Ports the in-tree

@@ -108,7 +108,7 @@ func TestParseSettingsRequiresTargets(t *testing.T) {
 // TestParseSettingsAcceptsLiveActivationEnvelope proves the host contract:
 // the activation config block arrives verbatim, including the shared
 // host-level limits stanza, with no grant material. This mirrors a real
-// host activation (eshu-hq/eshu#8866); rejecting it fails production closed.
+// host activation; rejecting it fails production closed.
 func TestParseSettingsAcceptsLiveActivationEnvelope(t *testing.T) {
 	t.Parallel()
 

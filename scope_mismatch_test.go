@@ -32,8 +32,8 @@ func otherScopeTarget(base map[string]any) map[string]any {
 // TestParseSettingsRefusesTargetOutsideClaimScope proves an activation plans
 // exactly one scope: any target, host_minted or static, whose scope_id differs
 // from the claim scope fails the whole activation as target_scope_mismatch.
-// Dropping it silently would leave the repository uncollected with no signal
-// (eshu-hq/eshu#9289). The error names the count, never a credential.
+// Dropping it silently would leave the repository uncollected with no signal.
+// The error names the count, never a credential.
 func TestParseSettingsRefusesTargetOutsideClaimScope(t *testing.T) {
 	t.Parallel()
 
