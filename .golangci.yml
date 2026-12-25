@@ -2,7 +2,7 @@
 # Pinned to golangci-lint v2.12.2 (same binary Eshu uses).
 # Org lint set only: govet, staticcheck (which subsumes gosimple in v2),
 # ineffassign, unused, errcheck; formatter gofumpt. No baselines,
-# no new-from-rev.
+# no new-from-rev, no exclusions.
 version: "2"
 
 linters:
@@ -13,19 +13,6 @@ linters:
     - ineffassign
     - unused
     - errcheck
-
-  # Reason: org-standard presets, byte-identical across the collector repos
-  # (decision record: eshu-hq/eshu-collector-vulnerability-intelligence#14;
-  # local tracking: #19). They silence only golangci's documented
-  # std-error-handling and common-false-positives noise. The lint lane
-  # proves zero findings outside these two documented classes; re-validate
-  # the classes themselves by running golangci-lint with presets disabled.
-  # Keep the presets byte-identical; do not diverge per-repo.
-  exclusions:
-    presets:
-      - std-error-handling
-      - common-false-positives
-    rules: []
 
 formatters:
   enable:
