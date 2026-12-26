@@ -4,10 +4,10 @@
 
 `make ci` is the whole local contract: it runs the `lint`, `test`, and
 `race` lanes CI runs (same commands, same coverage floor). CI needs Go plus
-golangci-lint v2.12.2 (the same binary Eshu uses):
+golangci-lint v2.13.0 (the same binary Eshu uses):
 
 ```bash
-go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.0
 make ci
 ```
 

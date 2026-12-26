@@ -14,6 +14,7 @@ import (
 	"github.com/eshu-hq/eshu-sdk/collector"
 	"github.com/eshu-hq/eshu-sdk/factschema"
 	sdkidentity "github.com/eshu-hq/eshu-sdk/factschema/identity"
+	"github.com/eshu-hq/eshu-sdk/factschema/packageidentity"
 	securityalertv1 "github.com/eshu-hq/eshu-sdk/factschema/securityalert/v1"
 )
 
@@ -215,7 +216,7 @@ func packageIdentityFromDependabot(alert GitHubDependabotAlert) (Identity, error
 	}
 	identity, err := Normalize(RawIdentity{
 		Ecosystem: ecosystem,
-		Registry:  defaultRegistryForEcosystem(ecosystem),
+		Registry:  packageidentity.DefaultRegistry(ecosystem),
 		RawName:   name,
 		Namespace: namespace,
 	})
@@ -226,29 +227,6 @@ func packageIdentityFromDependabot(alert GitHubDependabotAlert) (Identity, error
 		}
 	}
 	return identity, nil
-}
-
-func defaultRegistryForEcosystem(ecosystem Ecosystem) string {
-	switch ecosystem {
-	case EcosystemNPM:
-		return "registry.npmjs.org"
-	case EcosystemPyPI:
-		return "pypi.org/simple"
-	case EcosystemGoModule:
-		return "proxy.golang.org"
-	case EcosystemMaven:
-		return "repo.maven.apache.org/maven2"
-	case EcosystemNuGet:
-		return "api.nuget.org/v3/index.json"
-	case EcosystemComposer:
-		return "repo.packagist.org"
-	case EcosystemRubyGems:
-		return "rubygems.org"
-	case EcosystemCargo:
-		return "crates.io"
-	default:
-		return "unknown"
-	}
 }
 
 func githubDependabotAlertID(scopeID string, number int) string {
@@ -402,4 +380,13 @@ func normalizedObservedAt(observedAt time.Time) time.Time {
 		return time.Now().UTC()
 	}
 	return observedAt.UTC()
+}
+
+func firstNonBlank(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
