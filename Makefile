@@ -1,6 +1,6 @@
 # Local parity for CI: `make ci` runs the lint, test, and race commands.
-# CI pins golangci-lint v2.12.2 (same binary Eshu uses); install it once:
-#   go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2
+# CI pins golangci-lint v2.13.0 (same binary Eshu uses); install it once:
+#   go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.0
 GO ?= go
 GOLANGCI_LINT ?= golangci-lint
 COVERAGE_FLOOR ?= 66.1

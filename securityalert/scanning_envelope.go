@@ -300,6 +300,15 @@ func codeScanningCWEs(tags []string) []string {
 	return out
 }
 
+func allDigits(value string) bool {
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return value != ""
+}
+
 // providerRepositoryLocator returns the raw provider repository locator
 // ("<host>/<owner>/<repo>") from the alert URL host and the repository
 // identity, or "" when either is unknown.
