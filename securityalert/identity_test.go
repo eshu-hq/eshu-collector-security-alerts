@@ -91,6 +91,12 @@ func TestNormalizeDelegatesToSDK(t *testing.T) {
 			wantPackageID: "nuget://api.nuget.org/v3/index.json/ser\u0130log",
 		},
 		{
+			name:          "os package",
+			raw:           RawIdentity{Ecosystem: EcosystemOS, Registry: packageidentity.DefaultRegistry(EcosystemOS), RawName: "OpenSSL"},
+			wantName:      "openssl",
+			wantPackageID: "os://os/openssl",
+		},
+		{
 			name:          "rubygems lower",
 			raw:           RawIdentity{Ecosystem: EcosystemRubyGems, Registry: "rubygems.org", RawName: "Rails"},
 			wantName:      "rails",
