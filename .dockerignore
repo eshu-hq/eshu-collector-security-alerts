@@ -1,0 +1,9 @@
+# Exclude repository metadata, test binaries/sources, and local tooling state
+# from the Docker build context. Dockerfile only requires go.mod, go.sum,
+# non-test Go sources, and manifest.yaml.
+.git
+*.test
+**/*_test.go
+.omc
+.remember
+.claude
