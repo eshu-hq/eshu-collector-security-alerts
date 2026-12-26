@@ -1,6 +1,6 @@
 # eshu-collector-security-alerts
 
-Dependabot already watches your repositories for packages with known flaws, and code scanning and secret scanning watch the code itself. This collector reads those alerts for one repository, or across one organization, and hands Eshu a checked summary of what's flagged, open or closed. It only ever reads GitHub. Dismissing or fixing an alert is still a human's job, in GitHub.
+Dependabot already watches your repositories for packages with known flaws, and code scanning and secret scanning watch the code itself. This collector reads those alerts for one repository, or across one organization, and hands Eshu a checked summary of what's flagged, open or closed. Inside Eshu's context graph, these typed alert facts let Eshu correlate GitHub security alerts with the repositories, packages, and deployed workloads they affect across the software supply chain. It only ever reads GitHub. Dismissing or fixing an alert is still a human's job, in GitHub.
 
 What you get:
 
@@ -32,6 +32,18 @@ comes back with checked facts or with a plain explanation of why not.
 If that loop is new to you, the concepts page in the table below
 walks through one claim from start to finish.
 
+## Required permissions and least-privilege token scopes
+
+This collector only issues `GET` requests against the GitHub REST API (`provider: github_dependabot`) with `Authorization: Bearer` — using either a static token referenced via `token_env` or a per-claim `host_minted` GitHub App installation token — and never writes to GitHub. Grant only the read-only permissions for the surfaces you enable, scoped to the target repository or organization:
+
+| Surface | Config toggle | Fine-grained PAT / GitHub App (read-only) | Classic PAT scope |
+| --- | --- | --- | --- |
+| Dependabot alerts | Always enabled | `Dependabot alerts: Read-only` | `security_events` (or `public_repo` for public repos) |
+| Code scanning alerts | `code_scanning_alerts: true` | `Code scanning alerts: Read-only` | `security_events` (or `public_repo` for public repos) |
+| Secret scanning alerts (metadata only, `hide_secret=true`) | `secret_scanning_alerts: true` | `Secret scanning alerts: Read-only` | `security_events` (or `repo` for private repos) |
+
+A credential lacking a required permission fails the claim as `auth_denied` (an expired `host_minted` token stays retryable on `401`), while a disabled, unlicensed, or absent scanning surface records a warning. See [Credentials and minimum GitHub permissions](docs/reference/configuration.md#minimum-github-permissions) for auth modes and exact API endpoints.
+
 ## Documentation
 
 Start at the [documentation index](docs/README.md) if you'd like a map, or jump straight to what you need:
@@ -46,12 +58,14 @@ Start at the [documentation index](docs/README.md) if you'd like a map, or jump 
 | [Diagrams](docs/diagrams/README.md) | System context, claim lifecycle, and deployment, each with a text version |
 | [Examples](examples/README.md) | The real sample files in this repo and what each one is for |
 
+For how Eshu plans claims, correlates security alerts in the graph, and serves queries, see the [central Eshu documentation](https://github.com/eshu-hq/eshu/blob/main/docs/public/index.md).
+
 ## Related projects
 
 - [Eshu core](https://github.com/eshu-hq/eshu) runs this collector and owns the final say on what's stored.
 - [eshu-sdk](https://github.com/eshu-hq/eshu-sdk) holds the shared collector and fact-schema modules.
 - [eshu-deploy](https://github.com/eshu-hq/eshu-deploy) has deployment examples you can copy from.
-- [Collector and Reducer Readiness](https://github.com/eshu-hq/eshu/blob/main/docs/public/reference/collector-reducer-readiness.md), [Start Here](https://github.com/eshu-hq/eshu/blob/main/docs/public/start-here.md), and the 31-repo [Repository Map](https://github.com/eshu-hq/eshu/blob/main/REPOSITORIES.md).
+- [Eshu documentation](https://github.com/eshu-hq/eshu/blob/main/docs/public/index.md), [Collector and Reducer Readiness](https://github.com/eshu-hq/eshu/blob/main/docs/public/reference/collector-reducer-readiness.md), [Start Here](https://github.com/eshu-hq/eshu/blob/main/docs/public/start-here.md), and the [Repository Map](https://github.com/eshu-hq/eshu/blob/main/REPOSITORIES.md).
 
 ## Development
 
