@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
 
@@ -103,6 +104,9 @@ type hostAppToken struct {
 // because authorization is host-enforced at emission.
 type settings struct {
 	targets []securityalert.TargetConfig
+	// cursorInvalidReason is the closed reason token when a host_scope_cursor
+	// value was malformed or oversized and ignored; empty otherwise.
+	cursorInvalidReason string
 }
 
 // configError is a bounded activation-config failure. The message names
@@ -160,8 +164,12 @@ func parseSettings(config map[string]any, getenv func(string) string, claimScope
 	if err != nil {
 		return settings{}, err
 	}
-	rest := make(map[string]any, len(config))
-	for key, value := range config {
+	// host_scope_cursor is tolerated and discarded: this release never uses
+	// durable cursor state. A malformed value fails open to a full collection
+	// and only records a closed invalid reason; it is never a terminal error.
+	_, _, withoutCursor, cursorInvalidReason := scopecursor.ExtractFromConfig(config)
+	rest := make(map[string]any, len(withoutCursor))
+	for key, value := range withoutCursor {
 		if key == hostGitHubAppTokenKey {
 			continue
 		}
@@ -208,7 +216,8 @@ func parseSettings(config map[string]any, getenv func(string) string, claimScope
 		targets = append(targets, mapped)
 	}
 	return settings{
-		targets: targets,
+		targets:             targets,
+		cursorInvalidReason: cursorInvalidReason,
 	}, nil
 }
 
