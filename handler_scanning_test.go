@@ -126,9 +126,16 @@ func TestHandleScanningTargetEmitsAllKindsWithoutLeakingSecrets(t *testing.T) {
 	if strings.Contains(log.String(), handlerSecretCanary) {
 		t.Fatalf("diagnostic log leaks the raw secret canary: %s", log.String())
 	}
+	lines := bytes.Split(bytes.TrimSpace(log.Bytes()), []byte("\n"))
+	if len(lines) != 2 {
+		t.Fatalf("diagnostic log = %q, want a warning line then a cursor decision line", log.String())
+	}
+	if !bytes.Contains(lines[1], []byte(`"cursor_decision":"held"`)) {
+		t.Fatalf("cursor decision line = %q, want held for a degraded complete result", lines[1])
+	}
 	var line map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(log.Bytes()), &line); err != nil {
-		t.Fatalf("diagnostic log = %q, want one JSON warning line: %v", log.String(), err)
+	if err := json.Unmarshal(lines[0], &line); err != nil {
+		t.Fatalf("warning log line = %q, want JSON: %v", lines[0], err)
 	}
 	warnings, _ := line["warnings"].(map[string]any)
 	if warnings["unsupported_package_ecosystem"] != float64(1) {

@@ -39,7 +39,16 @@ Direct `github_app` targets aren't served by this binary. Minting installation t
 
 ### Host scope cursor
 
-The host may deliver a top-level `host_scope_cursor` object in the config. This release tolerates and ignores it: the key is stripped before the strict target decode, collection always runs in full, and the result never carries a `cursor` field. A malformed or oversized value never fails the claim; it fails open to a full collection and writes one bounded `ignored_invalid` line on stderr with a closed reason token.
+The host may deliver a top-level `host_scope_cursor` object in the config. The key is stripped before the strict target decode, and a malformed or oversized value never fails the claim: it fails open to a full collection and writes one bounded `ignored_invalid` line on stderr with a closed reason token.
+
+A valid cursor lets a claim report `unchanged` with zero facts, in two ways:
+
+- **Per-page HTTP 304.** When the last full emission read every enabled alert family (Dependabot, plus code and secret scanning when enabled) as one complete page below the page bound, the cursor stores each endpoint's `ETag`. The next claim sends them as `If-None-Match`. If every enabled family answers 304, the claim is unchanged. If only some do, the claim re-reads the whole target without validators. A first-page `ETag` never stands for a multi-page scope, because a dismissal can sit on a later page.
+- **Canonical digest.** Every other clean claim completes the full bounded read and compares its freshness digest to the stored `cursor_value`. The digest covers every alert's state, dismissal and fix timestamps, so a dismissal on any page changes it.
+
+The cursor is only trusted when its `config_fingerprint` (a SHA-256 of the effective non-secret target configuration, never a token) and `digest_version` (`secalert-cursor-v1`) match, and the last full emission (`full_at`) is under 24 hours old. Past 24 hours the claim emits in full whatever the digest or a 304 says.
+
+A `partial` result, or a `complete` one with any warning (a skipped alert, an unavailable scanning surface), emits `cursor: {hold: true}` so a degraded read never confirms or advances the cursor. A retryable or terminal result never carries a cursor. The cursor holds only the digest, the packed validators, and guard metadata; it never holds a URL, token, or provider body. Each claim writes one `cursor_decision` line on stderr (`miss`, `advanced`, `unchanged`, `held`, `backstop_forced`); a malformed host cursor adds an `ignored_invalid` line before it.
 
 ### Minimum GitHub permissions
 

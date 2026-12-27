@@ -57,6 +57,16 @@ func (h Handler) getenv(key string) string {
 // contact. Authorization is host-enforced at emission; the satellite carries
 // no grant material.
 func (h Handler) Handle(ctx context.Context, request Request) sdk.Result {
+	result, _ := h.HandleWithCursor(ctx, request)
+	return result
+}
+
+// HandleWithCursor is Handle plus the host scope cursor update to emit beside
+// the result (see cursor.go). The update is nil when no cursor applies:
+// retryable and terminal results never carry one, a partial or degraded
+// result carries an explicit hold, and a clean complete result carries an
+// advance, or an unchanged result with the stored cursor preserved.
+func (h Handler) HandleWithCursor(ctx context.Context, request Request) (sdk.Result, *scopecursor.Update) {
 	started := h.now()
 	claim := request.Claim
 
@@ -64,7 +74,7 @@ func (h Handler) Handle(ctx context.Context, request Request) sdk.Result {
 	if err != nil {
 		reason := configFailureReason(err)
 		h.logConfigLine(claim, reason, configFailureCount(err))
-		return terminalResult(claim, started, FailureInvalidConfig, reason)
+		return terminalResult(claim, started, FailureInvalidConfig, reason), nil
 	}
 	if parsed.cursorInvalidReason != "" {
 		scopecursor.LogDecision(h.Log, scopecursor.DecisionIgnoredInvalid, parsed.cursorInvalidReason)
@@ -78,24 +88,31 @@ func (h Handler) Handle(ctx context.Context, request Request) sdk.Result {
 	if err != nil {
 		reason := configFailureReason(err)
 		h.logConfigLine(claim, reason, configFailureCount(err))
-		return terminalResult(claim, started, FailureInvalidConfig, reason)
+		return terminalResult(claim, started, FailureInvalidConfig, reason), nil
 	}
-	outcome, err := source.CollectWithWarnings(ctx, claim)
+	fingerprint := cursorConfigFingerprint(claim, parsed.targets)
+	outcome, err := source.CollectConditional(ctx, claim, priorETags(parsed, fingerprint, started))
 	if err == nil {
+		if outcome.NotModified {
+			// Every enabled family answered 304 to a validator that was only
+			// sent under a matching guard and an unexpired backstop.
+			scopecursor.LogDecision(h.Log, scopecursor.DecisionUnchanged, "etag")
+			return unchangedResult(claim, started, parsed.cursor.CursorValue), preservedCursor(parsed.cursor)
+		}
 		h.logWarnings(claim, outcome.Warnings)
-		return outcome.Result
+		return h.decideCursor(outcome, parsed, fingerprint, started)
 	}
 	var providerFailure transport.ProviderFailure
 	if errors.As(err, &providerFailure) {
 		h.logLine(claim, providerFailure.FailureClass(), providerFailure.FailureOperation(), "")
-		return providerResult(claim, started, providerFailure)
+		return providerResult(claim, started, providerFailure), nil
 	}
 	if isDeadlineExceeded(err) {
 		h.logLine(claim, FailureClaimDeadline, "", "")
-		return failureResult(claim, started, FailureClaimDeadline, false, 0)
+		return failureResult(claim, started, FailureClaimDeadline, false, 0), nil
 	}
 	h.logLine(claim, FailureInvalidEvidence, "", "")
-	return terminalResult(claim, started, FailureInvalidEvidence, "")
+	return terminalResult(claim, started, FailureInvalidEvidence, ""), nil
 }
 
 // logLine writes one bounded diagnostic line: the claim identity the host

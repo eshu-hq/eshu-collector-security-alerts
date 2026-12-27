@@ -21,6 +21,7 @@ import (
 	"github.com/eshu-hq/eshu-sdk/collector/seed"
 
 	collector "github.com/eshu-hq/eshu-collector-security-alerts"
+	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
 
@@ -143,9 +144,13 @@ func TestRunServesOneClaimFromStdin(t *testing.T) {
 		}
 		decoder := json.NewDecoder(&stdout)
 		decoder.DisallowUnknownFields()
-		var result sdk.Result
-		if err := decoder.Decode(&result); err != nil {
+		var wire scopecursor.WireResult
+		if err := decoder.Decode(&wire); err != nil {
 			t.Fatalf("stdout is not one SDK result: %v", err)
+		}
+		result := wire.Result
+		if wire.Cursor == nil || wire.Cursor.CursorValue == "" || wire.Cursor.Hold {
+			t.Fatalf("cursor = %+v, want a first-claim advance", wire.Cursor)
 		}
 		if decoder.More() {
 			t.Fatal("stdout carries more than one JSON value")

@@ -32,6 +32,10 @@ type githubPage[T any] struct {
 	pagesFetched int
 	truncated    bool
 	rateLimit    GitHubRateLimitInfo
+	// notModified reports that the first page answered 304 to the prior
+	// If-None-Match validator, so items is empty and the caller holds no
+	// body for this endpoint.
+	notModified bool
 }
 
 // paginateGitHub walks bounded cursor pages of one GitHub listing endpoint.
@@ -54,18 +58,35 @@ func paginateGitHub[T any](
 	}
 	var out githubPage[T]
 	nextURL := firstURL
+	reads := conditionalReadsFrom(ctx)
 	for page := 1; page <= maxPages; page++ {
-		items, rateLimit, next, pageTruncated, err := fetchGitHubPage[T](ctx, c, nextURL, token, spec)
-		out.rateLimit = rateLimit
+		validator := ""
+		if page == 1 {
+			validator = reads.priorETag(spec.operation)
+		}
+		fetched, err := fetchGitHubPage[T](ctx, c, nextURL, token, validator, spec)
+		out.rateLimit = fetched.rateLimit
 		if err != nil {
 			return githubPage[T]{}, err
 		}
-		if pageTruncated {
+		if page == 1 {
+			reads.observe(spec.operation, readObservation{
+				notModified: fetched.notModified,
+				etag:        fetched.etag,
+				singlePage:  fetched.singlePage(c.repositoryLimit),
+			})
+		}
+		if fetched.notModified {
+			out.notModified = true
+			out.pagesFetched++
+			return out, nil
+		}
+		if fetched.truncated {
 			out.truncated = true
 		}
-		out.items = append(out.items, items...)
+		out.items = append(out.items, fetched.items...)
 		out.pagesFetched++
-		nextURL = next
+		nextURL = fetched.next
 		if nextURL == "" {
 			break
 		}
@@ -80,19 +101,45 @@ func paginateGitHub[T any](
 	return out, nil
 }
 
-// fetchGitHubPage reads one listing page. Failure errors carry the bounded
-// operation token and status, never the URL, the credential, or the body.
+// fetchedPage is one decoded listing page plus the response metadata the
+// paginator and the conditional-read recorder need.
+type fetchedPage[T any] struct {
+	items     []T
+	rateLimit GitHubRateLimitInfo
+	next      string
+	truncated bool
+	// notModified reports a 304 answer to the If-None-Match validator.
+	notModified bool
+	// etag is the response ETag validator, empty when the provider sent none.
+	etag string
+	// rawItems is the item count the provider returned before the per-page
+	// bound clamped it.
+	rawItems int
+}
+
+// singlePage reports whether the page is the whole listing: no next link,
+// not clamped, and strictly below the per-page bound, so any added alert
+// changes this page's body and therefore its validator.
+func (p fetchedPage[T]) singlePage(perPage int) bool {
+	return p.next == "" && !p.truncated && !p.notModified && p.rawItems < perPage
+}
+
+// fetchGitHubPage reads one listing page. A non-empty ifNoneMatch is sent as
+// the If-None-Match validator and a 304 answer returns notModified with no
+// body. Failure errors carry the bounded operation token and status, never
+// the URL, the credential, or the body.
 func fetchGitHubPage[T any](
 	ctx context.Context,
 	c GitHubDependabotClient,
 	endpoint string,
 	token string,
+	ifNoneMatch string,
 	spec githubPageSpec,
-) ([]T, GitHubRateLimitInfo, string, bool, error) {
+) (fetchedPage[T], error) {
 	endpoint = strings.TrimSpace(endpoint)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, GitHubRateLimitInfo{}, "", false, GitHubDependabotError{
+		return fetchedPage[T]{}, GitHubDependabotError{
 			Message:   "build github request",
 			Operation: spec.operation,
 			Cause:     err,
@@ -101,10 +148,13 @@ func fetchGitHubPage[T any](
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("X-GitHub-Api-Version", defaultGitHubDependabotVersion)
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, GitHubRateLimitInfo{}, "", false, GitHubDependabotError{
+		return fetchedPage[T]{}, GitHubDependabotError{
 			Message:   spec.fetchMessage,
 			Operation: spec.operation,
 			Cause: transport.HTTPError{
@@ -116,6 +166,9 @@ func fetchGitHubPage[T any](
 	}
 	defer func() { _ = resp.Body.Close() }()
 	rateLimit := parseGitHubRateLimit(resp.Header)
+	if resp.StatusCode == http.StatusNotModified && ifNoneMatch != "" {
+		return fetchedPage[T]{rateLimit: rateLimit, notModified: true}, nil
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		errorBody, bodyComplete := readGitHubErrorBody(resp.Body)
 		failure := GitHubDependabotError{
@@ -139,26 +192,33 @@ func fetchGitHubPage[T any](
 			failure.FailureClass() == GitHubDependabotFailureAuthDenied {
 			failure.FailureClassOverride = GitHubDependabotFailureRetryable
 		}
-		return nil, rateLimit, "", false, failure
+		return fetchedPage[T]{rateLimit: rateLimit}, failure
 	}
 	var items []T
 	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
 		// The decode cause can name a JSON type or offset; it is kept on
 		// Cause (never in Error()) so no provider value reaches a log.
-		return nil, rateLimit, "", false, GitHubDependabotError{
+		return fetchedPage[T]{rateLimit: rateLimit}, GitHubDependabotError{
 			Message:   spec.decodeMessage,
 			Operation: spec.operation,
 			Cause:     fmt.Errorf("decode listing page: %w", err),
 		}
 	}
-	next := nextGitHubPageURL(endpoint, resp.Header.Get("Link"), spec.pinned)
+	page := fetchedPage[T]{
+		items:     items,
+		rateLimit: rateLimit,
+		next:      nextGitHubPageURL(endpoint, resp.Header.Get("Link"), spec.pinned),
+		etag:      strings.TrimSpace(resp.Header.Get("ETag")),
+		rawItems:  len(items),
+	}
 	// A page larger than the bound drops provider items: the page is
 	// truncated, and the paginator carries that onto the result so the
 	// host never mistakes the clamped page for a complete read.
 	if len(items) > c.repositoryLimit {
-		return items[:c.repositoryLimit], rateLimit, next, true, nil
+		page.items = items[:c.repositoryLimit]
+		page.truncated = true
 	}
-	return items, rateLimit, next, false, nil
+	return page, nil
 }
 
 // githubListingURL builds one listing URL under the configured base URL from
