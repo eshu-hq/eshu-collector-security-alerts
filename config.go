@@ -104,6 +104,10 @@ type hostAppToken struct {
 // because authorization is host-enforced at emission.
 type settings struct {
 	targets []securityalert.TargetConfig
+	// cursor is the host-injected durable cursor state; cursorFound is false
+	// when the host sent none or sent a malformed or oversized one.
+	cursor      scopecursor.State
+	cursorFound bool
 	// cursorInvalidReason is the closed reason token when a host_scope_cursor
 	// value was malformed or oversized and ignored; empty otherwise.
 	cursorInvalidReason string
@@ -164,10 +168,10 @@ func parseSettings(config map[string]any, getenv func(string) string, claimScope
 	if err != nil {
 		return settings{}, err
 	}
-	// host_scope_cursor is tolerated and discarded: this release never uses
-	// durable cursor state. A malformed value fails open to a full collection
-	// and only records a closed invalid reason; it is never a terminal error.
-	_, _, withoutCursor, cursorInvalidReason := scopecursor.ExtractFromConfig(config)
+	// host_scope_cursor is stripped before the strict target decode. A
+	// malformed or oversized value fails open to a full collection and only
+	// records a closed invalid reason; it is never a terminal error.
+	cursor, cursorFound, withoutCursor, cursorInvalidReason := scopecursor.ExtractFromConfig(config)
 	rest := make(map[string]any, len(withoutCursor))
 	for key, value := range withoutCursor {
 		if key == hostGitHubAppTokenKey {
@@ -217,6 +221,8 @@ func parseSettings(config map[string]any, getenv func(string) string, claimScope
 	}
 	return settings{
 		targets:             targets,
+		cursor:              cursor,
+		cursorFound:         cursorFound,
 		cursorInvalidReason: cursorInvalidReason,
 	}, nil
 }

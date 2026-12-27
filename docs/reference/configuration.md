@@ -39,7 +39,16 @@ Direct `github_app` targets aren't served by this binary. Minting installation t
 
 ### Host scope cursor
 
-The host may deliver a top-level `host_scope_cursor` object in the config. This release tolerates and ignores it: the key is stripped before the strict target decode, collection always runs in full, and the result never carries a `cursor` field. A malformed or oversized value never fails the claim; it fails open to a full collection and writes one bounded `ignored_invalid` line on stderr with a closed reason token.
+The host may deliver a top-level `host_scope_cursor` object in the config. The key is stripped before the strict target decode, and a malformed or oversized value never fails the claim: it fails open to a full collection and writes one bounded `ignored_invalid` line on stderr with a closed reason token.
+
+A valid cursor lets a claim report `unchanged` with zero facts, in two ways:
+
+- **Per-page HTTP 304.** When the last full emission read every enabled alert family (Dependabot, plus code and secret scanning when enabled) as one complete page below the page bound, the cursor stores each endpoint's `ETag`. The next claim sends them as `If-None-Match`. If every enabled family answers 304, the claim is unchanged. If only some do, the claim re-reads the whole target without validators. A first-page `ETag` never stands for a multi-page scope, because a dismissal can sit on a later page.
+- **Canonical digest.** Every other clean claim completes the full bounded read and compares its freshness digest to the stored `cursor_value`. The digest covers every alert's state, dismissal and fix timestamps, so a dismissal on any page changes it.
+
+The cursor is only trusted when its `config_fingerprint` (a SHA-256 of the effective non-secret target configuration, never a token) and `digest_version` (`secalert-cursor-v1`) match, and the last full emission (`full_at`) is under 24 hours old. Past 24 hours the claim emits in full whatever the digest or a 304 says.
+
+A `partial` result, a `complete` result with any warning (a skipped alert, an unavailable scanning surface), an empty freshness digest, or an out-of-bounds cursor update fallback emits an explicit unconfirmed sentinel advance (`cursor: {cursor_value: "security-alerts-unconfirmed"}`, with `hold` omitted/false and `etag`, `serial`, `watermark_at`, and `metadata` cleared). Because Eshu core overwrites the active generation on committed `partial` and degraded `complete` results, advancing to `security-alerts-unconfirmed` clears any prior validators and guard metadata so the next claim always performs an unconditional read and emits in full instead of confirming a stale cursor as `unchanged` (a stored `security-alerts-unconfirmed` cursor never sends `If-None-Match` and never matches as `unchanged`, even if tampered with metadata or an `etag`). A retryable or terminal result never carries a cursor. The cursor holds only the digest (or sentinel), packed validators, and guard metadata; it never holds a URL, token, or provider body. Each committed or unchanged claim writes one `scope_cursor` decision line on stderr (`miss`, `advanced`, `unchanged`, `backstop_forced`); a malformed host cursor adds an `ignored_invalid` line before it. Retryable and terminal claims emit no `scope_cursor` decision line unless a malformed `host_scope_cursor` was ignored after config parse (in which case only `ignored_invalid` is written).
 
 ### Minimum GitHub permissions
 

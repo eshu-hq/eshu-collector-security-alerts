@@ -64,7 +64,7 @@ func cursorToleranceOutput(t *testing.T, extra map[string]any) ([]byte, string) 
 		t.Fatalf("marshal result: %v", err)
 	}
 	if bytes.Contains(out, []byte(`"cursor"`)) {
-		t.Fatalf("result emits a cursor field; release is tolerance-only: %s", out)
+		t.Fatalf("result emits a cursor field; Handle returns the bare SDK result: %s", out)
 	}
 	return out, log.String()
 }
@@ -89,8 +89,10 @@ func TestHostScopeCursorIsToleratedWithByteIdenticalOutput(t *testing.T) {
 	if !bytes.Equal(baseline, got) {
 		t.Fatalf("output differs with valid host_scope_cursor\nbaseline: %s\ngot:      %s", baseline, got)
 	}
-	if strings.Contains(logged, "scope_cursor") {
-		t.Fatalf("valid cursor logged a decision line: %q", logged)
+	// A stored cursor with foreign guard metadata is a miss: one bounded
+	// decision line and the same full result.
+	if strings.Count(logged, "scope_cursor") != 1 || !strings.Contains(logged, `"cursor_decision":"miss"`) {
+		t.Fatalf("stderr = %q, want exactly one miss decision line", logged)
 	}
 }
 
@@ -116,8 +118,9 @@ func TestHostScopeCursorMalformedFailsOpenWithByteIdenticalOutput(t *testing.T) 
 			if !strings.Contains(logged, `"cursor_decision":"ignored_invalid"`) {
 				t.Fatalf("stderr = %q, want one ignored_invalid decision line", logged)
 			}
-			if strings.Count(logged, "scope_cursor") != 1 {
-				t.Fatalf("stderr = %q, want exactly one bounded line", logged)
+			if strings.Count(logged, "ignored_invalid") != 1 || strings.Count(logged, `"cursor_decision":"miss"`) != 1 ||
+				strings.Count(logged, "scope_cursor") != 2 {
+				t.Fatalf("stderr = %q, want one ignored_invalid line then one miss line", logged)
 			}
 		})
 	}

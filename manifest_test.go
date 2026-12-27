@@ -22,6 +22,7 @@ type manifestFacts struct {
 	kind              string
 	id                string
 	version           string
+	compatibleCore    string
 	sdkProtocol       string
 	adapter           string
 	collectorKinds    []string
@@ -71,6 +72,8 @@ func loadManifestFacts(t *testing.T) manifestFacts {
 			facts.id = fieldValue(stripped, "id:")
 		case strings.HasPrefix(stripped, "version:") && facts.version == "" && !inEmitted:
 			facts.version = fieldValue(stripped, "version:")
+		case strings.HasPrefix(stripped, "compatibleCore:"):
+			facts.compatibleCore = strings.Trim(fieldValue(stripped, "compatibleCore:"), `"`)
 		case strings.HasPrefix(stripped, "sdkProtocol:"):
 			facts.sdkProtocol = fieldValue(stripped, "sdkProtocol:")
 		case strings.HasPrefix(stripped, "adapter:"):
@@ -226,8 +229,13 @@ func TestManifestMatchesContract(t *testing.T) {
 	if manifest.id != "dev.eshu.collector.security_alerts" {
 		t.Fatalf("metadata.id = %q, want the task-pinned dev.eshu.collector.security_alerts", manifest.id)
 	}
-	if manifest.version != "0.2.1" {
-		t.Fatalf("metadata.version = %q, want 0.2.1", manifest.version)
+	if manifest.version != "0.3.0" {
+		t.Fatalf("metadata.version = %q, want 0.3.0", manifest.version)
+	}
+	// >=0.1.1 rejects the pre-#13386 v0.1.0 core, which would fail closed on
+	// the additive cursor object, and still admits "dev" and v0.1.1+.
+	if manifest.compatibleCore != ">=0.1.1 <0.2.0" {
+		t.Fatalf("compatibleCore = %q, want >=0.1.1 <0.2.0", manifest.compatibleCore)
 	}
 	if manifest.sdkProtocol != "collector-sdk/v1alpha1" {
 		t.Fatalf("sdkProtocol = %q, want collector-sdk/v1alpha1", manifest.sdkProtocol)

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/eshu-hq/eshu-sdk/collector"
-	"github.com/eshu-hq/eshu-sdk/collector/transport"
 )
 
 // Shard and retirement markers. This producer never expands shards or
@@ -255,6 +254,17 @@ func (s *ClaimedSource) Collect(
 type CollectOutcome struct {
 	Result   collector.Result
 	Warnings map[string]int
+	// NotModified reports that every enabled alert family answered HTTP 304
+	// to its prior validator, so nothing changed and Result is the zero
+	// value: the caller owns the unchanged result. It is only ever true when
+	// CollectConditional was given validators.
+	NotModified bool
+	// ETags maps each enabled family's endpoint operation token to the
+	// validator of its first page. It is non-nil only when every enabled
+	// family was read as one complete, single page, so the validators
+	// together stand for the whole scope. A multi-page, clamped, or
+	// validator-less family leaves it nil.
+	ETags map[string]string
 }
 
 // CollectWithWarnings is Collect plus the warning reason counts.
@@ -262,62 +272,7 @@ func (s *ClaimedSource) CollectWithWarnings(
 	ctx context.Context,
 	claim collector.Claim,
 ) (CollectOutcome, error) {
-	if strings.TrimSpace(claim.InstanceID) != s.collectorInstanceID {
-		return CollectOutcome{}, fmt.Errorf(
-			"security alert work item collector_instance_id %q does not match source %q",
-			claim.InstanceID,
-			s.collectorInstanceID,
-		)
-	}
-	if claim.CollectorKind != "" && claim.CollectorKind != CollectorKind {
-		return CollectOutcome{}, fmt.Errorf("security alert source cannot collect %q work items", claim.CollectorKind)
-	}
-	// Strict source_system binding: the SDK host validator requires every
-	// fact's source_ref.source_system to equal the claim's, and this
-	// producer only emits security_alert evidence. A foreign or blank value
-	// can never be admitted, so it fails closed here instead of at commit.
-	if claim.SourceSystem != CollectorKind {
-		return CollectOutcome{}, fmt.Errorf("security alert source cannot collect %q source_system claims", claim.SourceSystem)
-	}
-	if strings.TrimSpace(claim.GenerationID) == "" {
-		return CollectOutcome{}, fmt.Errorf("security alert work item generation_id is required")
-	}
-	target, ok := s.targets[strings.TrimSpace(claim.Scope.ID)]
-	if !ok {
-		return CollectOutcome{}, transport.NewProviderFailure(
-			ProviderGitHubDependabot, transport.FailureRetryable, false,
-			fmt.Errorf("security alert target scope_id is not configured"),
-		)
-	}
-
-	startedAt := time.Now()
-	collection, err := s.collectTarget(ctx, target)
-	if err != nil {
-		failure := classifiedProviderFailure(err)
-		s.recordFetch(target.config, string(failure.FailureClass()), startedAt)
-		s.recordRateLimit(target.config, string(failure.FailureClass()))
-		return CollectOutcome{}, failure
-	}
-	s.recordFetch(target.config, "success", startedAt)
-
-	observedAt := collection.observedAt.UTC()
-	if observedAt.IsZero() {
-		observedAt = s.now().UTC()
-	}
-	facts, err := s.envelopes(claim, target.config, collection)
-	if err != nil {
-		return CollectOutcome{}, err
-	}
-	scanningFacts, err := s.scanningEnvelopes(claim, target.config, collection, collection.warnings)
-	if err != nil {
-		return CollectOutcome{}, err
-	}
-	facts = append(facts, scanningFacts...)
-	s.recordFacts(target.config, facts)
-	return CollectOutcome{
-		Result:   s.result(claim, target.config, collection, observedAt, facts),
-		Warnings: collection.warnings,
-	}, nil
+	return s.CollectConditional(ctx, claim, nil)
 }
 
 // collectTarget turns the target's first provider read into the merged

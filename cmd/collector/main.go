@@ -14,6 +14,7 @@ import (
 	"time"
 
 	collector "github.com/eshu-hq/eshu-collector-security-alerts"
+	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 	"github.com/eshu-hq/eshu-sdk/collector/seed"
 )
@@ -82,8 +83,11 @@ func runClaim(
 		return writeResult(stdout, collector.DeadlineExceededResult(request.Claim, now()))
 	}
 	handler := collector.Handler{Getenv: getenv, Now: now, ClientFactory: factory, Log: stderr}
-	result := handler.Handle(runCtx, request)
-	return writeResult(stdout, result)
+	result, update := handler.HandleWithCursor(runCtx, request)
+	if err := scopecursor.Encode(stdout, result, update); err != nil {
+		return fmt.Errorf("write result: %w", err)
+	}
+	return nil
 }
 
 // claimContext bounds one claim by its deadline minus a safety margin. It
