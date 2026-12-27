@@ -13,6 +13,7 @@ import (
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 	"github.com/eshu-hq/eshu-sdk/collector/transport"
 
+	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
 
@@ -64,6 +65,9 @@ func (h Handler) Handle(ctx context.Context, request Request) sdk.Result {
 		reason := configFailureReason(err)
 		h.logConfigLine(claim, reason, configFailureCount(err))
 		return terminalResult(claim, started, FailureInvalidConfig, reason)
+	}
+	if parsed.cursorInvalidReason != "" {
+		scopecursor.LogDecision(h.Log, scopecursor.DecisionIgnoredInvalid, parsed.cursorInvalidReason)
 	}
 	source, err := securityalert.NewClaimedSource(securityalert.SourceConfig{
 		CollectorInstanceID: claim.InstanceID,

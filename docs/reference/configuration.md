@@ -37,6 +37,10 @@ With `host_minted`, the host mints a fresh GitHub App installation token per cla
 
 Direct `github_app` targets aren't served by this binary. Minting installation tokens is host-owned and no mint callback crosses the request boundary, so such a target fails at config parse. Use `host_minted` for GitHub App setups. Either way, token values never appear in facts, logs, or status messages. Errors name the variable or key, never the value.
 
+### Host scope cursor
+
+The host may deliver a top-level `host_scope_cursor` object in the config. This release tolerates and ignores it: the key is stripped before the strict target decode, collection always runs in full, and the result never carries a `cursor` field. A malformed or oversized value never fails the claim; it fails open to a full collection and writes one bounded `ignored_invalid` line on stderr with a closed reason token.
+
 ### Minimum GitHub permissions
 
 This collector only issues `GET` requests (with `Accept: application/vnd.github+json` and `X-GitHub-Api-Version: 2022-11-28`) and never writes to GitHub. Grant only the read-only permissions for the surfaces you enable:
