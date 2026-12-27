@@ -106,17 +106,30 @@ func runCursorClaimConfig(t *testing.T, client securityalert.RepositoryAlertClie
 
 // hostCursorOf renders a stored update the way the host injects it back.
 func hostCursorOf(update *scopecursor.Update, updatedAt time.Time) map[string]any {
-	meta := map[string]any{}
-	for key, value := range update.Metadata {
-		meta[key] = value
+	out := map[string]any{
+		"cas_version": float64(1),
+		"updated_at":  updatedAt.Format(time.RFC3339),
 	}
-	return map[string]any{
-		"cursor_value": update.CursorValue,
-		"etag":         update.ETag,
-		"metadata":     meta,
-		"cas_version":  float64(1),
-		"updated_at":   updatedAt.Format(time.RFC3339),
+	if update.CursorValue != "" {
+		out["cursor_value"] = update.CursorValue
 	}
+	if update.ETag != "" {
+		out["etag"] = update.ETag
+	}
+	if update.Serial != "" {
+		out["serial"] = update.Serial
+	}
+	if update.WatermarkAt != "" {
+		out["watermark_at"] = update.WatermarkAt
+	}
+	if len(update.Metadata) > 0 {
+		meta := map[string]any{}
+		for key, value := range update.Metadata {
+			meta[key] = value
+		}
+		out["metadata"] = meta
+	}
+	return out
 }
 
 // storedCursor runs one first claim and returns its host-injected form.
@@ -302,7 +315,7 @@ func TestChangedEffectiveConfigChangesFingerprint(t *testing.T) {
 	decisionOf(t, out.log, "miss")
 }
 
-func TestPartialResultHoldsCursorAndKeepsFacts(t *testing.T) {
+func TestPartialResultAdvancesToUnconfirmedSentinelAndKeepsFacts(t *testing.T) {
 	t.Parallel()
 
 	read := readOf(2, alertNumbered(1, "open"))
@@ -315,16 +328,21 @@ func TestPartialResultHoldsCursorAndKeepsFacts(t *testing.T) {
 	if out.result.State != sdk.ResultPartial || len(out.result.Facts) != 1 {
 		t.Fatalf("result = %s with %d facts, want partial with its facts", out.result.State, len(out.result.Facts))
 	}
-	if out.update == nil || !out.update.Hold || out.update.CursorValue != "" {
-		t.Fatalf("update = %+v, want exactly hold=true", out.update)
+	if out.result.Generation.FreshnessHint == stored["cursor_value"] {
+		t.Fatalf("freshness_hint = %q, must not copy prior clean digest on partial result", out.result.Generation.FreshnessHint)
 	}
-	decisionOf(t, out.log, "held")
+	assertUnconfirmedSentinel(t, out.result, out.update)
+	decisionOf(t, out.log, "advanced")
+	if !strings.Contains(out.log, `"reason":"unconfirmed"`) {
+		t.Fatalf("stderr = %q, want reason unconfirmed", out.log)
+	}
 }
 
-// TestDegradedCompleteResultHoldsCursor proves a complete result carrying a
-// warning (an alert skipped for an unsupported package ecosystem) holds the
-// cursor instead of confirming or advancing it.
-func TestDegradedCompleteResultHoldsCursor(t *testing.T) {
+// TestDegradedCompleteResultAdvancesToUnconfirmedSentinel proves a complete
+// result carrying a warning (an alert skipped for an unsupported package
+// ecosystem) advances the cursor to the unconfirmed sentinel instead of
+// confirming or holding a stale clean cursor.
+func TestDegradedCompleteResultAdvancesToUnconfirmedSentinel(t *testing.T) {
 	t.Parallel()
 
 	unsupported := alertNumbered(9, "open")
@@ -339,10 +357,14 @@ func TestDegradedCompleteResultHoldsCursor(t *testing.T) {
 	if out.result.State != sdk.ResultComplete {
 		t.Fatalf("state = %s, want complete (a warning is not partial)", out.result.State)
 	}
-	if out.update == nil || !out.update.Hold {
-		t.Fatalf("update = %+v, want hold=true for a degraded complete result", out.update)
+	if out.result.Generation.FreshnessHint == stored["cursor_value"] {
+		t.Fatalf("freshness_hint = %q, must not copy prior clean digest on degraded result", out.result.Generation.FreshnessHint)
 	}
-	decisionOf(t, out.log, "held")
+	assertUnconfirmedSentinel(t, out.result, out.update)
+	decisionOf(t, out.log, "advanced")
+	if !strings.Contains(out.log, `"reason":"unconfirmed"`) {
+		t.Fatalf("stderr = %q, want reason unconfirmed", out.log)
+	}
 }
 
 func TestRetryableAndTerminalResultsNeverCarryACursor(t *testing.T) {
@@ -388,6 +410,9 @@ func TestRetryableAndTerminalResultsNeverCarryACursor(t *testing.T) {
 			}
 			if out.update != nil {
 				t.Fatalf("update = %+v, want no cursor on a %s result", out.update, tc.state)
+			}
+			if strings.Contains(out.log, "scope_cursor") {
+				t.Fatalf("stderr = %q, want no scope_cursor decision line on a %s result with a valid cursor", out.log, tc.state)
 			}
 		})
 	}

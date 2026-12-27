@@ -130,8 +130,9 @@ func TestHandleScanningTargetEmitsAllKindsWithoutLeakingSecrets(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("diagnostic log = %q, want a warning line then a cursor decision line", log.String())
 	}
-	if !bytes.Contains(lines[1], []byte(`"cursor_decision":"held"`)) {
-		t.Fatalf("cursor decision line = %q, want held for a degraded complete result", lines[1])
+	if !bytes.Contains(lines[1], []byte(`"cursor_decision":"advanced"`)) ||
+		!bytes.Contains(lines[1], []byte(`"reason":"unconfirmed"`)) {
+		t.Fatalf("cursor decision line = %q, want advanced with reason unconfirmed for a degraded complete result", lines[1])
 	}
 	var line map[string]any
 	if err := json.Unmarshal(lines[0], &line); err != nil {

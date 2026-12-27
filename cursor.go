@@ -46,6 +46,12 @@ const (
 	// were captured with, so a validator that outlives its digest is never
 	// replayed.
 	metaETagDigest = "etag_digest"
+	// cursorUnconfirmedSentinel is the cursor_value emitted on any committed
+	// partial or degraded complete result (including empty freshness digest
+	// and out-of-bounds update fallback). Advancing with hold=false and empty
+	// etag/metadata causes the host to clear any prior validators and guard
+	// metadata, forcing an unconditional full read on the next claim.
+	cursorUnconfirmedSentinel = "security-alerts-unconfirmed"
 )
 
 // fingerprintTarget is the non-secret effective shape of one target. It
@@ -165,17 +171,31 @@ func decodeETags(raw string) map[string]string {
 	return etags
 }
 
+// unconfirmedCursor returns the explicit unconfirmed sentinel advance emitted
+// on any committed partial or degraded result (hold=false, empty etag,
+// serial, watermark_at, and metadata).
+func unconfirmedCursor() *scopecursor.Update {
+	return &scopecursor.Update{CursorValue: cursorUnconfirmedSentinel}
+}
+
+// isUnconfirmedCursor reports whether value is the unconfirmed sentinel.
+func isUnconfirmedCursor(value string) bool {
+	return strings.TrimSpace(value) == cursorUnconfirmedSentinel
+}
+
 // priorETags returns the validators a claim may send, or nil. They are only
-// trusted when the cursor guards match, the 24h backstop is not due, and the
-// validators are bound to the stored cursor value.
+// trusted when the stored cursor is not the unconfirmed sentinel, the cursor
+// guards match, the 24h backstop is not due, and the validators are bound to
+// the stored cursor value.
 func priorETags(parsed settings, fingerprint string, now time.Time) map[string]string {
 	if !parsed.cursorFound {
 		return nil
 	}
 	state := parsed.cursor
-	if !scopecursor.GuardMatch(state, fingerprint, cursorDigestVersion) ||
+	if state.CursorValue == "" ||
+		isUnconfirmedCursor(state.CursorValue) ||
+		!scopecursor.GuardMatch(state, fingerprint, cursorDigestVersion) ||
 		scopecursor.BackstopDue(state, now, cursorBackstopMaxAge) ||
-		state.CursorValue == "" ||
 		state.Metadata[metaETagDigest] != state.CursorValue {
 		return nil
 	}
@@ -226,9 +246,14 @@ func degradedResult(result sdk.Result, warnings map[string]int) bool {
 // decideCursor maps one collected outcome to the emitted result and cursor
 // update, and writes one cursor_decision diagnostic line:
 //
-//   - partial or degraded results keep every fact and emit an explicit hold.
-//   - a clean complete result whose digest equals a guard-matching cursor
-//     younger than the backstop becomes unchanged with the cursor preserved.
+//   - retryable or terminal results never carry a cursor update or decision line.
+//   - partial or degraded results (warning status or reason, empty digest, or
+//     sentinel digest) keep every fact, never copy a stale clean digest into
+//     generation.freshness_hint, and advance the cursor to the unconfirmed
+//     sentinel (hold=false, empty etag/metadata).
+//   - a clean complete result whose digest equals a guard-matching,
+//     non-sentinel cursor younger than the backstop becomes unchanged with the
+//     cursor preserved.
 //   - any other clean complete result emits in full and advances the cursor
 //     to its digest with fresh guard metadata and, for a single-page scope,
 //     the validators bound to that digest.
@@ -239,16 +264,25 @@ func (h Handler) decideCursor(
 	now time.Time,
 ) (sdk.Result, *scopecursor.Update) {
 	result := outcome.Result
+	if result.State == sdk.ResultRetryable || result.State == sdk.ResultTerminal {
+		return result, nil
+	}
 	hint := result.Generation.FreshnessHint
-	if degradedResult(result, outcome.Warnings) || hint == "" {
-		scopecursor.LogDecision(h.Log, scopecursor.DecisionHeld, "")
-		return result, scopecursor.Hold()
+	if degradedResult(result, outcome.Warnings) || hint == "" || isUnconfirmedCursor(hint) {
+		if parsed.cursorFound && result.Generation.FreshnessHint != "" &&
+			result.Generation.FreshnessHint == parsed.cursor.CursorValue {
+			result.Generation.FreshnessHint = ""
+		}
+		scopecursor.LogDecision(h.Log, scopecursor.DecisionAdvanced, "unconfirmed")
+		return result, unconfirmedCursor()
 	}
 	state := parsed.cursor
 	decision, reason := scopecursor.DecisionAdvanced, ""
 	switch {
 	case !parsed.cursorFound:
 		decision = scopecursor.DecisionMiss
+	case isUnconfirmedCursor(state.CursorValue):
+		decision, reason = scopecursor.DecisionMiss, "unconfirmed"
 	case !scopecursor.GuardMatch(state, fingerprint, cursorDigestVersion):
 		decision, reason = scopecursor.DecisionMiss, "guard_mismatch"
 	case scopecursor.BackstopDue(state, now, cursorBackstopMaxAge):
@@ -290,9 +324,10 @@ func bindETags(update *scopecursor.Update, etags map[string]string, digest strin
 }
 
 // validated refuses to emit a cursor update that violates the wire bounds,
-// falling back to a hold so a clean result can never fail the claim over its
-// own cursor. It writes the claim's one decision line after validation, so
-// the line always names what was actually emitted.
+// falling back to the unconfirmed sentinel advance so a clean result can
+// never fail the claim over its own cursor or leave a stale cursor pinned.
+// It writes the claim's one decision line after validation, so the line
+// always names what was actually emitted.
 func (h Handler) validated(
 	result sdk.Result,
 	update *scopecursor.Update,
@@ -300,8 +335,8 @@ func (h Handler) validated(
 	reason string,
 ) (sdk.Result, *scopecursor.Update) {
 	if err := scopecursor.ValidateUpdate(update); err != nil {
-		scopecursor.LogDecision(h.Log, scopecursor.DecisionHeld, "invalid_update")
-		return result, scopecursor.Hold()
+		scopecursor.LogDecision(h.Log, scopecursor.DecisionAdvanced, "invalid_update")
+		return result, unconfirmedCursor()
 	}
 	scopecursor.LogDecision(h.Log, decision, reason)
 	return result, update

@@ -56,16 +56,28 @@ func (h Handler) getenv(key string) string {
 // activation fails closed as terminal invalid_config before any provider
 // contact. Authorization is host-enforced at emission; the satellite carries
 // no grant material.
+//
+// Handle delegates to HandleWithCursor and discards the returned cursor
+// update: when request.Config carries a matching host_scope_cursor, the
+// returned result collapses to ResultUnchanged with zero facts while the
+// cursor update is dropped. Cursor-aware callers must call HandleWithCursor.
 func (h Handler) Handle(ctx context.Context, request Request) sdk.Result {
 	result, _ := h.HandleWithCursor(ctx, request)
 	return result
 }
 
 // HandleWithCursor is Handle plus the host scope cursor update to emit beside
-// the result (see cursor.go). The update is nil when no cursor applies:
-// retryable and terminal results never carry one, a partial or degraded
-// result carries an explicit hold, and a clean complete result carries an
-// advance, or an unchanged result with the stored cursor preserved.
+// the result (see cursor.go). Retryable and terminal results always return a
+// nil cursor update and emit no scope_cursor decision line on Log unless a
+// malformed host_scope_cursor was ignored first (ignored_invalid). Any
+// committed partial or degraded complete result (warning status or reason,
+// empty digest, or out-of-bounds update fallback) advances the cursor to the
+// explicit unconfirmed sentinel (cursor_value="security-alerts-unconfirmed",
+// hold=false, empty etag/metadata) so the host clears prior validators and
+// guard metadata and forces an unconditional full read on the next claim. A
+// clean complete result advances the cursor to its freshness digest (plus
+// single-page validators) or collapses to ResultUnchanged with the stored
+// cursor preserved.
 func (h Handler) HandleWithCursor(ctx context.Context, request Request) (sdk.Result, *scopecursor.Update) {
 	started := h.now()
 	claim := request.Claim
@@ -91,9 +103,10 @@ func (h Handler) HandleWithCursor(ctx context.Context, request Request) (sdk.Res
 		return terminalResult(claim, started, FailureInvalidConfig, reason), nil
 	}
 	fingerprint := cursorConfigFingerprint(claim, parsed.targets)
-	outcome, err := source.CollectConditional(ctx, claim, priorETags(parsed, fingerprint, started))
+	prior := priorETags(parsed, fingerprint, started)
+	outcome, err := source.CollectConditional(ctx, claim, prior)
 	if err == nil {
-		if outcome.NotModified {
+		if outcome.NotModified && len(prior) > 0 && !isUnconfirmedCursor(parsed.cursor.CursorValue) {
 			// Every enabled family answered 304 to a validator that was only
 			// sent under a matching guard and an unexpired backstop.
 			scopecursor.LogDecision(h.Log, scopecursor.DecisionUnchanged, "etag")

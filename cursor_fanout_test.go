@@ -49,11 +49,12 @@ func (fanoutClient) ListRepositoryAlertsPages(
 	return readOf(1, orgAlert("repo-a", 1)), nil
 }
 
-// TestOrgFanoutWithDisabledRepositoryHoldsCursor pins that incomplete
-// coverage from a per-repository fan-out can never advance or confirm the
-// cursor: every non-complete fan-out outcome makes the result partial, and a
-// partial result holds.
-func TestOrgFanoutWithDisabledRepositoryHoldsCursor(t *testing.T) {
+// TestOrgFanoutWithDisabledRepositoryAdvancesToUnconfirmedSentinel pins that
+// incomplete coverage from a per-repository fan-out can never advance to a
+// clean digest, confirm, or hold a prior clean cursor: every non-complete
+// fan-out outcome makes the result partial, and a partial result advances to
+// the unconfirmed sentinel.
+func TestOrgFanoutWithDisabledRepositoryAdvancesToUnconfirmedSentinel(t *testing.T) {
 	t.Parallel()
 
 	target := hostMintedTarget()
@@ -71,8 +72,9 @@ func TestOrgFanoutWithDisabledRepositoryHoldsCursor(t *testing.T) {
 	if out.result.State != sdk.ResultPartial {
 		t.Fatalf("state = %s, want partial for a fan-out with a disabled repository", out.result.State)
 	}
-	if out.update == nil || !out.update.Hold {
-		t.Fatalf("update = %+v, want hold=true on incomplete fan-out coverage", out.update)
+	if out.result.Generation.FreshnessHint == stored["cursor_value"] {
+		t.Fatalf("freshness_hint = %q, must not copy prior clean digest on partial fan-out", out.result.Generation.FreshnessHint)
 	}
-	decisionOf(t, out.log, "held")
+	assertUnconfirmedSentinel(t, out.result, out.update)
+	decisionOf(t, out.log, "advanced")
 }

@@ -109,7 +109,7 @@ func TestEncodeETagsRespectsWireBound(t *testing.T) {
 	}
 }
 
-func TestInvalidUpdateFallsBackToHold(t *testing.T) {
+func TestInvalidUpdateFallsBackToUnconfirmedSentinel(t *testing.T) {
 	t.Parallel()
 
 	var log bytes.Buffer
@@ -120,10 +120,10 @@ func TestInvalidUpdateFallsBackToHold(t *testing.T) {
 		&scopecursor.Update{CursorValue: strings.Repeat("x", scopecursor.MaxCursorValueBytes+1)},
 		scopecursor.DecisionAdvanced, "",
 	)
-	if update == nil || !update.Hold {
-		t.Fatalf("update = %+v, want a hold for an out-of-bounds cursor", update)
-	}
-	if strings.Contains(log.String(), "advanced") || !strings.Contains(log.String(), `"cursor_decision":"held"`) {
-		t.Fatalf("stderr = %q, want only a held decision line for a rejected update", log.String())
+	assertUnconfirmedSentinel(t, result, update)
+	if strings.Contains(log.String(), `"held"`) ||
+		!strings.Contains(log.String(), `"cursor_decision":"advanced"`) ||
+		!strings.Contains(log.String(), `"reason":"invalid_update"`) {
+		t.Fatalf("stderr = %q, want advanced with reason invalid_update for a rejected update", log.String())
 	}
 }
