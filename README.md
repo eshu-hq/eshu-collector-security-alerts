@@ -77,14 +77,35 @@ cat <<'EOF' > request.json
 {
   "protocol_version": "collector-sdk/v1alpha1",
   "claim": {
-    "generation_id": "gen-example",
+    "component_id": "dev.eshu.collector.security_alerts",
+    "instance_id": "security-alert-primary",
     "collector_kind": "security_alert",
-    "scope_id": "github_dependabot:octocat/hello-world"
+    "source_system": "security_alert",
+    "scope": {
+      "id": "security-alert:github:octocat/hello-world",
+      "kind": "security_alert"
+    },
+    "source_run_id": "run-1",
+    "generation_id": "gen-example",
+    "work_item_id": "work-1",
+    "fencing_token": "1",
+    "attempt": 1,
+    "deadline": "2099-01-01T00:00:00Z",
+    "config_handle": "component-config:security-alert"
+  },
+  "contract": {
+    "protocol_version": "collector-sdk/v1alpha1"
   },
   "config": {
-    "provider": "github_dependabot",
-    "repository": "octocat/hello-world",
-    "token_env": "GITHUB_TOKEN"
+    "targets": [
+      {
+        "provider": "github_dependabot",
+        "scope_id": "security-alert:github:octocat/hello-world",
+        "repository": "octocat/hello-world",
+        "token_env": "GITHUB_TOKEN",
+        "allowed_repositories": ["octocat/hello-world"]
+      }
+    ]
   }
 }
 EOF

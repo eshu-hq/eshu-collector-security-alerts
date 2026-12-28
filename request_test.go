@@ -5,11 +5,14 @@ package collector
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+
+	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
 
 func stringReader(s string) *strings.Reader { return strings.NewReader(s) }
@@ -79,5 +82,46 @@ func TestParseRequestAcceptsMinimalValidRequest(t *testing.T) {
 	if _, err := ParseRequest(stringReader(contractMismatch)); err == nil ||
 		err.Error() != `contract protocol_version "collector-sdk/v99" is unsupported` {
 		t.Fatalf("ParseRequest(contract protocol mismatch) error = %v, want exact unsupported contract protocol_version", err)
+	}
+}
+
+// TestREADMEQuickstartRequestDecodesAndValidates pins the README quickstart
+// request.json snippet against the strict request decoder, config parser, and
+// source constructor so doc drift fails tests immediately.
+func TestREADMEQuickstartRequestDecodesAndValidates(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	const startMarker = "cat <<'EOF' > request.json\n"
+	_, afterStart, found := strings.Cut(string(raw), startMarker)
+	if !found {
+		t.Fatalf("README.md missing %q snippet", startMarker)
+	}
+	snippet, _, found := strings.Cut(afterStart, "\nEOF\n")
+	if !found {
+		t.Fatal("README.md quickstart snippet missing closing EOF")
+	}
+
+	req, err := ParseRequest(stringReader(snippet))
+	if err != nil {
+		t.Fatalf("ParseRequest(README snippet) error = %v", err)
+	}
+	parsed, err := parseSettings(req.Config, func(key string) string {
+		if key == "GITHUB_TOKEN" {
+			return "token-value"
+		}
+		return ""
+	}, req.Claim.Scope.ID)
+	if err != nil {
+		t.Fatalf("parseSettings(README snippet) error = %v", err)
+	}
+	if _, err := securityalert.NewClaimedSource(securityalert.SourceConfig{
+		CollectorInstanceID: req.Claim.InstanceID,
+		Targets:             parsed.targets,
+	}); err != nil {
+		t.Fatalf("NewClaimedSource(README snippet) error = %v", err)
 	}
 }
