@@ -69,7 +69,49 @@ For how Eshu plans claims, correlates security alerts in the graph, and serves q
 
 ## Development
 
-Run `make ci` to run the same lint, test, and race checks that CI runs, or `go run ./cmd/collector < request.json > result.json` to exercise one claim locally from a file.
+Run `make ci` to run the same lint, test, and race checks that CI runs (note: `COVERAGE_FLOOR` is currently `66.1%` in `Makefile` and `.github/workflows/ci.yml`).
+To exercise one claim locally from a file, pass a `collector-sdk/v1alpha1` request JSON on stdin:
+
+```bash
+cat <<'EOF' > request.json
+{
+  "protocol_version": "collector-sdk/v1alpha1",
+  "claim": {
+    "component_id": "dev.eshu.collector.security_alerts",
+    "instance_id": "security-alert-primary",
+    "collector_kind": "security_alert",
+    "source_system": "security_alert",
+    "scope": {
+      "id": "security-alert:github:octocat/hello-world",
+      "kind": "security_alert"
+    },
+    "source_run_id": "run-1",
+    "generation_id": "gen-example",
+    "work_item_id": "work-1",
+    "fencing_token": "1",
+    "attempt": 1,
+    "deadline": "2099-01-01T00:00:00Z",
+    "config_handle": "component-config:security-alert"
+  },
+  "contract": {
+    "protocol_version": "collector-sdk/v1alpha1"
+  },
+  "config": {
+    "targets": [
+      {
+        "provider": "github_dependabot",
+        "scope_id": "security-alert:github:octocat/hello-world",
+        "repository": "octocat/hello-world",
+        "token_env": "GITHUB_TOKEN",
+        "allowed_repositories": ["octocat/hello-world"]
+      }
+    ]
+  }
+}
+EOF
+go run ./cmd/collector < request.json > result.json
+```
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for toolchain versions, lint rules, and coverage requirements.
 
 ## Contributing, security, and license

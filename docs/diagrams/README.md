@@ -41,3 +41,17 @@ flowchart LR
 ```
 
 In words: the published image holds a single static binary and nothing else. Running it with `seed` copies that binary into the component folder as `collector` (mode 0755) and writes `manifest.yaml` beside it, stamping in the exact image reference when you pass one. After that, the Eshu host runs the seeded binary claim by claim, as shown in the lifecycle above.
+
+## Auth and permissions
+
+How credentials reach GitHub's read-only alert endpoints without leaving secrets in facts or logs.
+
+```mermaid
+flowchart LR
+  TOK["token_env or host_minted App token"] -->|"Authorization: Bearer"| C["This collector (GET only)"]
+  C -->|"Dependabot / Code / Secret (hide_secret=true)"| GH["GitHub REST API"]
+  GH -->|"metadata-only alert pages"| C
+  C -->|"facts (no secrets/snippets)"| H["Eshu host (producer grants)"]
+```
+
+In words: a static token from `token_env` or a per-claim `host_minted` GitHub App token authenticates read-only `GET` requests to GitHub's Dependabot, code scanning, and metadata-only secret scanning (`hide_secret=true`) endpoints. Raw secret values, snippets, and tokens never enter facts, logs, or errors. The host admits the 4 emitted fact kinds only with matching core producer grants (`grant.example.json`).
