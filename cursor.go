@@ -18,7 +18,7 @@ import (
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
 
-// The host-owned scope cursor (eshu-hq/eshu#13386) is a Class A per-page HTTP
+// The host-owned scope cursor is a Class A per-page HTTP
 // 304 cursor with a Class D canonical-digest fallback:
 //
 //   - Class A: when the last full emission read every enabled alert family as

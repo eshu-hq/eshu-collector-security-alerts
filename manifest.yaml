@@ -6,7 +6,7 @@ metadata:
   publisher: eshu-hq
   version: 0.3.0
 spec:
-  # >=0.1.1 rejects the pre-#13386 v0.1.0 core, which strict-decodes the
+  # >=0.1.1 rejects v0.1.0 core, which strict-decodes the
   # satellite result and would fail closed on the additive "cursor" object,
   # while still admitting the "dev" build and the next tagged core v0.1.1+.
   compatibleCore: ">=0.1.1 <0.2.0"

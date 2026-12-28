@@ -1,0 +1,46 @@
+[
+  {
+    "expires_at": "2027-10-01T00:00:00Z",
+    "kind": "security_alert.repository_alert",
+    "producer_id": "dev.eshu.collector.security_alerts",
+    "revoked": false,
+    "schema_versions": [
+      "1.0.0"
+    ],
+    "scope": "security_alert",
+    "version": "0.3.0"
+  },
+  {
+    "expires_at": "2027-10-01T00:00:00Z",
+    "kind": "security_alert.code_scanning_alert",
+    "producer_id": "dev.eshu.collector.security_alerts",
+    "revoked": false,
+    "schema_versions": [
+      "1.0.0"
+    ],
+    "scope": "security_alert",
+    "version": "0.3.0"
+  },
+  {
+    "expires_at": "2027-10-01T00:00:00Z",
+    "kind": "security_alert.secret_scanning_alert",
+    "producer_id": "dev.eshu.collector.security_alerts",
+    "revoked": false,
+    "schema_versions": [
+      "1.0.0"
+    ],
+    "scope": "security_alert",
+    "version": "0.3.0"
+  },
+  {
+    "expires_at": "2027-10-01T00:00:00Z",
+    "kind": "security_alert.scanning_coverage",
+    "producer_id": "dev.eshu.collector.security_alerts",
+    "revoked": false,
+    "schema_versions": [
+      "1.0.0"
+    ],
+    "scope": "security_alert",
+    "version": "0.3.0"
+  }
+]

@@ -69,7 +69,28 @@ For how Eshu plans claims, correlates security alerts in the graph, and serves q
 
 ## Development
 
-Run `make ci` to run the same lint, test, and race checks that CI runs, or `go run ./cmd/collector < request.json > result.json` to exercise one claim locally from a file.
+Run `make ci` to run the same lint, test, and race checks that CI runs (note: `COVERAGE_FLOOR` is currently `66.1%` in `Makefile` and `.github/workflows/ci.yml`).
+To exercise one claim locally from a file, pass a `collector-sdk/v1alpha1` request JSON on stdin:
+
+```bash
+cat <<'EOF' > request.json
+{
+  "protocol_version": "collector-sdk/v1alpha1",
+  "claim": {
+    "generation_id": "gen-example",
+    "collector_kind": "security_alert",
+    "scope_id": "github_dependabot:octocat/hello-world"
+  },
+  "config": {
+    "provider": "github_dependabot",
+    "repository": "octocat/hello-world",
+    "token_env": "GITHUB_TOKEN"
+  }
+}
+EOF
+go run ./cmd/collector < request.json > result.json
+```
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for toolchain versions, lint rules, and coverage requirements.
 
 ## Contributing, security, and license

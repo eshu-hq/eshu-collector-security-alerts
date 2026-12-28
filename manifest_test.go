@@ -232,7 +232,7 @@ func TestManifestMatchesContract(t *testing.T) {
 	if manifest.version != "0.3.0" {
 		t.Fatalf("metadata.version = %q, want 0.3.0", manifest.version)
 	}
-	// >=0.1.1 rejects the pre-#13386 v0.1.0 core, which would fail closed on
+	// >=0.1.1 rejects v0.1.0 core, which would fail closed on
 	// the additive cursor object, and still admits "dev" and v0.1.1+.
 	if manifest.compatibleCore != ">=0.1.1 <0.2.0" {
 		t.Fatalf("compatibleCore = %q, want >=0.1.1 <0.2.0", manifest.compatibleCore)
