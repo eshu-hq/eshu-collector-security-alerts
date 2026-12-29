@@ -6,6 +6,7 @@ package securityalert
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -79,6 +80,14 @@ func TestOTELMetricsRecorderExportsAllSixSeries(t *testing.T) {
 		KindSecretScanningAlert: 1,
 	})
 
+	// Charset-valid but non-allowlisted values must collapse to unknown.
+	recorder.RecordFetch("example-org", "my-repo", time.Millisecond)
+	recorder.RecordFetch("ghp_lowercase_canary_1234567890abcdef", "ghp_lowercase_canary_1234567890abcdef", time.Millisecond)
+	recorder.RecordFactsEmitted("example-org", map[string]int64{"my-repo": 1, "ghp_lowercase_canary_1234567890abcdef": 1})
+	recorder.RecordTruncatedReads("my-repo", "example-org", 1)
+	recorder.RecordFanoutOutcome("example-org", "my-repo", 1)
+	recorder.RecordRateLimited("ghp_lowercase_canary_1234567890abcdef", 1)
+
 	tel, err := rt.CollectTelemetry(ctx)
 	if err != nil {
 		t.Fatalf("CollectTelemetry() error = %v", err)
@@ -146,5 +155,27 @@ func TestOTELMetricsRecorderExportsAllSixSeries(t *testing.T) {
 	}
 	if truncatedOrg != 16 {
 		t.Errorf("truncated org delta = %g, want 16", truncatedOrg)
+	}
+	for _, bad := range []string{"example-org", "my-repo", "ghp_lowercase_canary_1234567890abcdef"} {
+		for _, c := range tel.Counters {
+			for k, v := range c.Labels {
+				if v == bad {
+					t.Errorf("non-allowlisted %q leaked as %s label on %s", bad, k, c.Name)
+				}
+			}
+		}
+		for _, h := range tel.Histograms {
+			for k, v := range h.Labels {
+				if v == bad {
+					t.Errorf("non-allowlisted %q leaked as %s label on %s", bad, k, h.Name)
+				}
+			}
+		}
+	}
+	wantBounds := []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}
+	for _, h := range tel.Histograms {
+		if h.Name == MetricsPrefix+"fetch_duration_seconds" && !reflect.DeepEqual(h.Bounds, wantBounds) {
+			t.Errorf("fetch_duration_seconds Bounds = %v, want %v", h.Bounds, wantBounds)
+		}
 	}
 }

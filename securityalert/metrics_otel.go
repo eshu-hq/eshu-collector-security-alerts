@@ -22,7 +22,7 @@ const MetricsPrefix = "eshu_dp_security_alert_"
 // under MetricsPrefix so the command's BootstrapCollector runtime relays
 // live deltas in sdk.Result.Telemetry. ConvertResourceMetrics exports
 // counters and histograms only, so fetch latency is a histogram and every
-// other signal is a counter. Label values pass through BoundedLabelValue,
+// other signal is a counter. Label values pass through closed-set allowlists,
 // so a hostile provider, status, kind, operation, or outcome string can
 // never inject an unbounded or leaky series label; no URL, token,
 // repository, or provider body is ever recorded. The recorder is built per
@@ -55,7 +55,8 @@ func NewOTELMetricsRecorder(meter otelmetric.Meter, ctx context.Context) (*OTELM
 		return nil, fmt.Errorf("securityalert: create provider_requests_total instrument: %w", err)
 	}
 	if r.fetchSeconds, err = meter.Float64Histogram(MetricsPrefix+"fetch_duration_seconds",
-		otelmetric.WithDescription("Provider security-alert fetch latency in seconds by provider and status class"), otelmetric.WithUnit("s")); err != nil {
+		otelmetric.WithDescription("Provider security-alert fetch latency in seconds by provider and status class"), otelmetric.WithUnit("s"),
+		otelmetric.WithExplicitBucketBoundaries(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)); err != nil {
 		return nil, fmt.Errorf("securityalert: create fetch_duration_seconds instrument: %w", err)
 	}
 	if r.rateLimited, err = meter.Int64Counter(MetricsPrefix+"rate_limited_total",
@@ -83,8 +84,8 @@ func (r *OTELMetricsRecorder) RecordFetch(provider string, statusClass string, l
 		return
 	}
 	attrs := otelmetric.WithAttributes(
-		attribute.String("provider", BoundedLabelValue(provider, "unknown")),
-		attribute.String("status_class", BoundedLabelValue(statusClass, "unknown")),
+		attribute.String("provider", boundedProvider(provider)),
+		attribute.String("status_class", boundedStatusClass(statusClass)),
 	)
 	r.providerRequests.Add(r.ctx, 1, attrs)
 	if latency >= 0 {
@@ -98,7 +99,7 @@ func (r *OTELMetricsRecorder) RecordRateLimited(provider string, count int) {
 		return
 	}
 	r.rateLimited.Add(r.ctx, int64(count), otelmetric.WithAttributes(
-		attribute.String("provider", BoundedLabelValue(provider, "unknown")),
+		attribute.String("provider", boundedProvider(provider)),
 	))
 }
 
@@ -112,8 +113,8 @@ func (r *OTELMetricsRecorder) RecordFactsEmitted(provider string, counts map[str
 			continue
 		}
 		r.factsEmitted.Add(r.ctx, count, otelmetric.WithAttributes(
-			attribute.String("provider", BoundedLabelValue(provider, "unknown")),
-			attribute.String("kind", BoundedLabelValue(kind, "unknown")),
+			attribute.String("provider", boundedProvider(provider)),
+			attribute.String("kind", boundedKind(kind)),
 		))
 	}
 }
@@ -125,8 +126,8 @@ func (r *OTELMetricsRecorder) RecordTruncatedReads(provider string, operation st
 		return
 	}
 	r.truncatedReads.Add(r.ctx, int64(count), otelmetric.WithAttributes(
-		attribute.String("provider", BoundedLabelValue(provider, "unknown")),
-		attribute.String("operation", BoundedLabelValue(operation, "unknown")),
+		attribute.String("provider", boundedProvider(provider)),
+		attribute.String("operation", boundedOperation(operation)),
 	))
 }
 
@@ -137,9 +138,83 @@ func (r *OTELMetricsRecorder) RecordFanoutOutcome(provider string, outcome strin
 		return
 	}
 	r.orgFanout.Add(r.ctx, int64(count), otelmetric.WithAttributes(
-		attribute.String("provider", BoundedLabelValue(provider, "unknown")),
-		attribute.String("outcome", BoundedLabelValue(outcome, "unknown")),
+		attribute.String("provider", boundedProvider(provider)),
+		attribute.String("outcome", boundedOutcome(outcome)),
 	))
+}
+
+func boundedProvider(v string) string {
+	switch v {
+	case ProviderGitHubDependabot, ProviderGitHubCodeScanning, ProviderGitHubSecretScanning:
+		return v
+	default:
+		return "unknown"
+	}
+}
+
+func boundedStatusClass(v string) string {
+	switch v {
+	case "success", GitHubDependabotFailureAuthDenied, GitHubDependabotFailureNotFound, GitHubDependabotFailureRateLimited, GitHubDependabotFailureRetryable, GitHubDependabotFailureTerminal:
+		return v
+	default:
+		return "unknown"
+	}
+}
+
+func boundedKind(v string) string {
+	switch v {
+	case KindRepositoryAlert, KindCodeScanningAlert, KindSecretScanningAlert, KindScanningCoverage:
+		return v
+	default:
+		return "unknown"
+	}
+}
+
+func boundedOperation(v string) string {
+	switch v {
+	case dependabotRepositoryAlertsOperation, dependabotOrganizationAlertsOperation, codeScanningRepositoryAlertsOperation, codeScanningOrganizationAlertsOperation, secretScanningRepositoryAlertsOperation, secretScanningOrganizationAlertsOperation:
+		return v
+	default:
+		return "unknown"
+	}
+}
+
+func boundedOutcome(v string) string {
+	switch v {
+	case fanoutOutcomeComplete, fanoutOutcomeTruncated, fanoutOutcomeFailed, fanoutOutcomeRateLimited, fanoutOutcomeSkippedCap, fanoutOutcomeStopped, fanoutOutcomeAlertsDisabled:
+		return v
+	default:
+		return "unknown"
+	}
+}
+
+// BoundedState maps a result state onto the closed SDK result-state set.
+func BoundedState(v string) string {
+	switch v {
+	case "complete", "unchanged", "partial", "retryable", "terminal":
+		return v
+	default:
+		return "unknown"
+	}
+}
+
+// BoundedFailureClass maps a failure class onto the closed set this
+// collector emits. Empty maps to fallback; refined invalid_config.*
+// tokens collapse to their base class. Unknown values map to fallback.
+func BoundedFailureClass(v, fallback string) string {
+	if v == "" {
+		return fallback
+	}
+	base, _, _ := strings.Cut(v, ".")
+	switch base {
+	case GitHubDependabotFailureAuthDenied, GitHubDependabotFailureNotFound, GitHubDependabotFailureRateLimited, GitHubDependabotFailureRetryable, GitHubDependabotFailureTerminal, "permission_hidden", "deleted", "archived", "invalid_config", "invalid_evidence", "claim_deadline_exceeded":
+		if base != v {
+			return base
+		}
+		return v
+	default:
+		return fallback
+	}
 }
 
 // BoundedLabelValue maps a candidate label value onto the bounded token

@@ -13,6 +13,8 @@ import (
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
+	sdkotel "github.com/eshu-hq/eshu-sdk/otel"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	collector "github.com/eshu-hq/eshu-collector-security-alerts"
@@ -197,4 +199,115 @@ func TestRunExtractsTraceContextFromEnv(t *testing.T) {
 	wire := decodeStdoutWire(t, &stdout)
 	assertLiveResultTelemetry(t, wire.Result)
 	assertCanonicalClaimLog(t, stderr.String(), "4bf92f3577b34da6a3ce929d0e0e4736")
+}
+
+// TestBootstrapFailureNeverLogsCredentialEndpoint proves a malformed
+// credential-bearing OTLP endpoint never appears on stderr (F3).
+func TestBootstrapFailureNeverLogsCredentialEndpoint(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://user:secret@:badport")
+	t.Setenv("TRACEPARENT", "")
+	t.Setenv("TRACESTATE", "")
+	var stdout, stderr bytes.Buffer
+	_ = runClaimWithDeps(context.Background(), nil,
+		strings.NewReader(claimJSON(t, "security-alert:github:example-org/example-repo")),
+		&stdout, &stderr, getenv(serveEnv()), time.Now,
+		stubFactory([]securityalert.GitHubDependabotAlert{telemetryAlert()}),
+		telemetryDeps{disableGlobalProviders: true})
+	for _, bad := range []string{"secret", "user:secret", "badport", "https://user"} {
+		if strings.Contains(stderr.String(), bad) {
+			t.Fatalf("stderr leaks %q: %s", bad, stderr.String())
+		}
+	}
+	// Direct: logBootstrapError emits only the bounded reason token.
+	var buf bytes.Buffer
+	logBootstrapError(context.Background(), &buf, "collector.telemetry_bootstrap_failed", "bootstrap collector telemetry failed", "invalid_otlp_config")
+	if strings.Contains(buf.String(), "secret") || !strings.Contains(buf.String(), "invalid_otlp_config") {
+		t.Fatalf("bootstrap log = %q, want bounded reason only", buf.String())
+	}
+}
+
+// TestCollectAndShutdownSucceedOnCanceledContext proves WithoutCancel (F4).
+func TestCollectAndShutdownSucceedOnCanceledContext(t *testing.T) {
+	t.Setenv("TRACEPARENT", "")
+	t.Setenv("TRACESTATE", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	var logBuf bytes.Buffer
+	ctx, rt, err := sdkotel.BootstrapCollector(context.Background(), sdkotel.CollectorConfig{
+		ServiceName: collector.ServiceName, LogWriter: &logBuf, DisableGlobalProviders: true,
+	}, sdk.Request{})
+	if err != nil {
+		t.Fatalf("BootstrapCollector: %v", err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := rt.CollectTelemetry(context.WithoutCancel(canceled)); err != nil {
+		t.Fatalf("CollectTelemetry(WithoutCancel(canceled)) = %v", err)
+	}
+	if err := rt.Shutdown(context.WithoutCancel(canceled)); err != nil {
+		t.Fatalf("Shutdown(WithoutCancel(canceled)) = %v", err)
+	}
+}
+
+// TestDropTelemetryOverCap proves F6 result-cap dropping.
+func TestDropTelemetryOverCap(t *testing.T) {
+	result := sdk.Result{
+		ProtocolVersion: sdk.ProtocolVersionV1Alpha1, State: sdk.ResultComplete,
+		Telemetry: &sdk.Telemetry{Counters: []sdk.CounterDelta{{Name: collector.MetricsPrefix + "provider_requests_total", Labels: map[string]string{"provider": "github_dependabot", "status_class": "success"}, Value: 1}}},
+	}
+	if got := maxResultBytes(map[string]any{"limits": map[string]any{"maxResultBytes": float64(10)}}); got != 10 {
+		t.Fatalf("maxResultBytes = %d, want 10", got)
+	}
+	var stderr bytes.Buffer
+	got := dropTelemetryOverCap(result, nil, 10, &stderr, nil)
+	if got.Telemetry != nil {
+		t.Fatal("Telemetry not dropped over cap")
+	}
+	if !strings.Contains(stderr.String(), "collector.telemetry_dropped_result_cap") {
+		t.Fatalf("stderr = %q, want telemetry_dropped_result_cap WARN", stderr.String())
+	}
+	// Under cap / no cap: unchanged.
+	if dropTelemetryOverCap(result, nil, 0, &stderr, nil).Telemetry == nil {
+		t.Fatal("Telemetry dropped with no cap")
+	}
+	if dropTelemetryOverCap(result, nil, 1<<20, &stderr, nil).Telemetry == nil {
+		t.Fatal("Telemetry dropped under cap")
+	}
+}
+
+type failClient struct{}
+
+func (failClient) ListRepositoryAlertsPages(context.Context, string, int) (securityalert.GitHubDependabotAlertResult, error) {
+	return securityalert.GitHubDependabotAlertResult{}, securityalert.GitHubDependabotError{StatusCode: 503, Message: "fetch"}
+}
+
+func (failClient) ListOrganizationAlertsPages(context.Context, string, int) (securityalert.GitHubDependabotAlertResult, error) {
+	return securityalert.GitHubDependabotAlertResult{}, securityalert.GitHubDependabotError{StatusCode: 503, Message: "fetch"}
+}
+
+// TestRunProviderFailureSpanError proves F5(b) at the command level.
+func TestRunProviderFailureSpanError(t *testing.T) {
+	t.Setenv("TRACEPARENT", "")
+	t.Setenv("TRACESTATE", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	recorder := tracetest.NewSpanRecorder()
+	var stdout, stderr bytes.Buffer
+	factory := func(securityalert.TargetConfig) (securityalert.RepositoryAlertClient, error) {
+		return failClient{}, nil
+	}
+	err := runClaimWithDeps(context.Background(), nil, strings.NewReader(claimJSON(t, "security-alert:github:example-org/example-repo")), &stdout, &stderr, getenv(serveEnv()), time.Now, factory, telemetryDeps{disableGlobalProviders: true, spanProcessor: recorder})
+	if err != nil {
+		t.Fatalf("run: %v stderr=%s", err, stderr.String())
+	}
+	seen := map[string]bool{}
+	for _, span := range recorder.Ended() {
+		if span.Name() == "security_alert.observe" || span.Name() == "security_alert.fetch" {
+			seen[span.Name()] = true
+			if span.Status().Code != codes.Error {
+				t.Errorf("span %s status=%v want Error", span.Name(), span.Status().Code)
+			}
+		}
+	}
+	if !seen["security_alert.observe"] || !seen["security_alert.fetch"] {
+		t.Fatalf("missing spans %v", seen)
+	}
 }

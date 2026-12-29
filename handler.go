@@ -130,19 +130,19 @@ func (h Handler) HandleWithCursor(ctx context.Context, request Request) (result 
 	defer func() {
 		failureClass := resultFailureClass(result)
 		span.SetAttributes(
-			attribute.String("state", securityalert.BoundedLabelValue(string(result.State), "unknown")),
-			attribute.String("failure_class", securityalert.BoundedLabelValue(failureClass, "none")),
+			attribute.String("state", securityalert.BoundedState(string(result.State))),
+			attribute.String("failure_class", securityalert.BoundedFailureClass(failureClass, "none")),
 			attribute.Int("fact_count", len(result.Facts)),
 		)
 		if failureClass != "" {
-			span.SetStatus(codes.Error, securityalert.BoundedLabelValue(failureClass, "unknown"))
+			span.SetStatus(codes.Error, securityalert.BoundedFailureClass(failureClass, "unknown"))
 		} else {
 			span.SetStatus(codes.Ok, "")
 		}
 		if h.Logger != nil {
 			h.Logger.InfoContext(ctx, "security_alert claim handled",
-				slog.String("state", securityalert.BoundedLabelValue(string(result.State), "unknown")),
-				slog.String("failure_class", securityalert.BoundedLabelValue(failureClass, "none")),
+				slog.String("state", securityalert.BoundedState(string(result.State))),
+				slog.String("failure_class", securityalert.BoundedFailureClass(failureClass, "none")),
 				slog.Int("fact_count", len(result.Facts)),
 				slog.Int("duration_ms", latencyMillis(h.now().Sub(started))),
 			)

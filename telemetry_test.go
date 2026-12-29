@@ -7,12 +7,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 	sdkotel "github.com/eshu-hq/eshu-sdk/otel"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -286,5 +289,107 @@ func TestHandlerFanoutOutcomeIsLiveTelemetry(t *testing.T) {
 	}
 	if fanoutTotal < 1 {
 		t.Fatalf("org fan-out delta = %g, want >= 1", fanoutTotal)
+	}
+}
+
+// TestScanningCanaryNeverReachesTelemetrySpansOrLogs proves F5(a): secret and
+// code scanning canary payloads (success and provider-error) never appear in
+// Result.Telemetry, spans, or stderr logs.
+func TestScanningCanaryNeverReachesTelemetrySpansOrLogs(t *testing.T) {
+	t.Setenv("TRACEPARENT", "")
+	t.Setenv("TRACESTATE", "")
+	run := func(t *testing.T, server *httptest.Server) {
+		var logBuf, diagBuf bytes.Buffer
+		ctx, rt := telemetryRuntime(t, &logBuf)
+		recorder := tracetest.NewSpanRecorder()
+		provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+		config := testConfig(t)
+		target := config["targets"].([]any)[0].(map[string]any)
+		target["api_base_url"] = server.URL
+		target["code_scanning_alerts"] = true
+		target["secret_scanning_alerts"] = true
+		handler := Handler{
+			Getenv: func(k string) string { return map[string]string{"GITHUB_TOKEN": "token-value"}[k] },
+			Now:    func() time.Time { return cursorNow },
+			Log:    &diagBuf, Meter: rt.Meter(ServiceName), Tracer: provider.Tracer(ServiceName), Logger: rt.Logger,
+		}
+		claim := testClaim()
+		claim.Deadline = cursorNow.Add(time.Hour)
+		result, _ := handler.HandleWithCursor(ctx, Request{ProtocolVersion: sdk.ProtocolVersionV1Alpha1, Claim: claim, Contract: Contract(), Config: config, TraceContext: &sdk.TraceContext{Traceparent: telemetryTraceparent}})
+		_ = result
+		tel, err := rt.CollectTelemetry(ctx)
+		if err != nil {
+			t.Fatalf("CollectTelemetry: %v", err)
+		}
+		raw, _ := json.Marshal(tel)
+		if strings.Contains(string(raw), handlerSecretCanary) {
+			t.Fatalf("telemetry leaks canary: %s", raw)
+		}
+		if err := provider.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for _, span := range recorder.Ended() {
+			attrs, _ := json.Marshal(span.Attributes())
+			if strings.Contains(string(attrs), handlerSecretCanary) || strings.Contains(span.Status().Description, handlerSecretCanary) {
+				t.Fatalf("span %s leaks canary: %s %q", span.Name(), attrs, span.Status().Description)
+			}
+		}
+		if strings.Contains(logBuf.String(), handlerSecretCanary) || strings.Contains(diagBuf.String(), handlerSecretCanary) {
+			t.Fatalf("logs leak canary: %s %s", logBuf.String(), diagBuf.String())
+		}
+		resultRaw, _ := json.Marshal(result)
+		if strings.Contains(string(resultRaw), handlerSecretCanary) {
+			t.Fatalf("result leaks canary")
+		}
+	}
+	t.Run("success", func(t *testing.T) { run(t, scanningProviderServer(t)) })
+	t.Run("provider error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.HasSuffix(r.URL.Path, "/dependabot/alerts") {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"message":"` + handlerSecretCanary + `"}`))
+		}))
+		t.Cleanup(srv.Close)
+		run(t, srv)
+	})
+}
+
+// TestProviderFailureSetsSpanErrorStatus proves F5(b).
+func TestProviderFailureSetsSpanErrorStatus(t *testing.T) {
+	t.Setenv("TRACEPARENT", "")
+	t.Setenv("TRACESTATE", "")
+	var logBuf, diagBuf bytes.Buffer
+	ctx, rt := telemetryRuntime(t, &logBuf)
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	handler := Handler{
+		Getenv: func(string) string { return "" },
+		Now:    func() time.Time { return cursorNow },
+		ClientFactory: func(securityalert.TargetConfig) (securityalert.RepositoryAlertClient, error) {
+			return scriptedClient{err: securityalert.GitHubDependabotError{StatusCode: 503, Message: "fetch"}}, nil
+		},
+		Log: &diagBuf, Meter: rt.Meter(ServiceName), Tracer: provider.Tracer(ServiceName), Logger: rt.Logger,
+	}
+	claim := testClaim()
+	claim.Deadline = cursorNow.Add(time.Hour)
+	handler.HandleWithCursor(ctx, Request{ProtocolVersion: sdk.ProtocolVersionV1Alpha1, Claim: claim, Contract: Contract(), Config: hostMintedConfig(hostMintedTarget(), "host-minted-token", hostMintedScope), TraceContext: &sdk.TraceContext{Traceparent: telemetryTraceparent}})
+	if err := provider.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, span := range recorder.Ended() {
+		if span.Name() == "security_alert.observe" || span.Name() == "security_alert.fetch" {
+			seen[span.Name()] = true
+			if span.Status().Code != codes.Error {
+				t.Errorf("span %s status = %v, want Error", span.Name(), span.Status().Code)
+			}
+		}
+	}
+	if !seen["security_alert.observe"] || !seen["security_alert.fetch"] {
+		t.Fatalf("missing spans: %v", seen)
 	}
 }

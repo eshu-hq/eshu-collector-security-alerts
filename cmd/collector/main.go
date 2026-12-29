@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -127,19 +128,21 @@ func runClaimWithDeps(
 		result, update = handler.HandleWithCursor(runCtx, request)
 	}
 	if rt != nil {
-		if tel, telErr := rt.CollectTelemetry(rtCtx); telErr != nil {
-			rt.Logger.WarnContext(rtCtx, "collect telemetry delta failed",
+		collectCtx := context.WithoutCancel(rtCtx)
+		if tel, telErr := rt.CollectTelemetry(collectCtx); telErr != nil {
+			rt.Logger.WarnContext(collectCtx, "collect telemetry delta failed",
 				telemetrycontract.EventAttr("collector.telemetry_collect_failed"),
-				slog.String("error", telErr.Error()),
+				slog.String("reason", "collect_failed"),
 			)
-		} else if tel != nil && tel.Validate() == nil {
+		} else if tel != nil {
 			result.Telemetry = tel
 		}
 		logSummary(rtCtx, rt.Logger, result)
 		// Flush bounded OTLP spans before writing the result; shutdown is
 		// non-fatal and capped by the SDK default timeout.
-		_ = rt.Shutdown(context.Background())
+		_ = rt.Shutdown(context.WithoutCancel(rtCtx))
 	}
+	result = dropTelemetryOverCap(result, update, maxResultBytes(request.Config), stderr, rt)
 	if err := scopecursor.Encode(stdout, result, update); err != nil {
 		return fmt.Errorf("write result: %w", err)
 	}
@@ -182,7 +185,7 @@ func bootstrapTelemetry(
 	tdeps telemetryDeps,
 ) (context.Context, *sdkotel.CollectorRuntime) {
 	sdkReq := request.SDKRequest()
-	if sdkReq.TraceContext == nil && getenv != nil {
+	if (sdkReq.TraceContext == nil || strings.TrimSpace(sdkReq.TraceContext.Traceparent) == "") && getenv != nil {
 		if tp := strings.TrimSpace(getenv("TRACEPARENT")); tp != "" {
 			sdkReq.TraceContext = &sdk.TraceContext{
 				Traceparent: tp,
@@ -199,7 +202,7 @@ func bootstrapTelemetry(
 		DisableGlobalProviders: tdeps.disableGlobalProviders,
 	}, sdkReq)
 	if err != nil {
-		logBootstrapError(ctx, stderr, "collector.telemetry_bootstrap_failed", "bootstrap collector telemetry failed", err)
+		logBootstrapError(ctx, stderr, "collector.telemetry_bootstrap_failed", "bootstrap collector telemetry failed", "invalid_otlp_config")
 		return ctx, nil
 	}
 	if tdeps.spanProcessor != nil {
@@ -222,17 +225,17 @@ func logSummary(ctx context.Context, logger *slog.Logger, result sdk.Result) {
 	}
 	attrs := []any{
 		telemetrycontract.EventAttr("collector.claim_completed"),
-		slog.String("state", string(result.State)),
+		slog.String("state", securityalert.BoundedState(string(result.State))),
 		slog.Int("fact_count", len(result.Facts)),
 		slog.Int("warning_count", warningCount),
 	}
 	if failureClass != "" {
-		attrs = append(attrs, telemetrycontract.FailureClassAttr(failureClass))
+		attrs = append(attrs, telemetrycontract.FailureClassAttr(securityalert.BoundedFailureClass(failureClass, "unknown")))
 	}
 	logger.InfoContext(ctx, "collector claim completed", attrs...)
 }
 
-func logBootstrapError(ctx context.Context, stderr io.Writer, event, msg string, err error) {
+func logBootstrapError(ctx context.Context, stderr io.Writer, event, msg, reason string) {
 	b, bErr := telemetrycontract.NewBootstrap(collector.ServiceName)
 	if bErr != nil {
 		return
@@ -241,6 +244,50 @@ func logBootstrapError(ctx context.Context, stderr io.Writer, event, msg string,
 	logger := telemetrycontract.NewLoggerWithWriter(b, "collector", "collector", stderr)
 	logger.ErrorContext(tracedCtx, msg,
 		telemetrycontract.EventAttr(event),
-		slog.String("error", err.Error()),
+		slog.String("reason", reason),
 	)
+}
+
+// maxResultBytes extracts limits.maxResultBytes from the activation config.
+func maxResultBytes(config map[string]any) int {
+	if config == nil {
+		return 0
+	}
+	raw, ok := config["limits"]
+	if !ok || raw == nil {
+		return 0
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return 0
+	}
+	var lim struct {
+		MaxResultBytes int `json:"maxResultBytes"`
+	}
+	if json.Unmarshal(b, &lim) != nil {
+		return 0
+	}
+	return lim.MaxResultBytes
+}
+
+// dropTelemetryOverCap drops Result.Telemetry when the marshaled result
+// would exceed limits.maxResultBytes, logging a bounded WARN.
+func dropTelemetryOverCap(result sdk.Result, update *scopecursor.Update, capBytes int, stderr io.Writer, rt *sdkotel.CollectorRuntime) sdk.Result {
+	if capBytes <= 0 || result.Telemetry == nil {
+		return result
+	}
+	payload, err := scopecursor.MarshalResult(result, update)
+	if err != nil || len(payload) <= capBytes {
+		return result
+	}
+	result.Telemetry = nil
+	if rt != nil && rt.Logger != nil {
+		rt.Logger.Warn("telemetry dropped: result exceeds max_result_bytes",
+			telemetrycontract.EventAttr("collector.telemetry_dropped_result_cap"),
+			slog.String("reason", "result_cap"),
+			slog.Int("max_result_bytes", capBytes))
+	} else if stderr != nil {
+		_, _ = fmt.Fprintln(stderr, `{"event":"collector.telemetry_dropped_result_cap","reason":"result_cap"}`)
+	}
+	return result
 }

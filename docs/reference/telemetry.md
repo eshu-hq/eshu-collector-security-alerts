@@ -33,7 +33,7 @@ W3C trace context extraction, in order:
 The bootstrapped `Meter`, `Tracer`, and canonical `Logger` are passed into
 `Handler` (`Handler.Meter`, `Handler.Tracer`, `Handler.Logger`). After
 `HandleWithCursor` returns, the command snapshots the in-process metrics with
-`rt.CollectTelemetry`, validates the snapshot with `Telemetry.Validate()`,
+`rt.CollectTelemetry` (with a cancellation-detached context),
 attaches it as `result.Telemetry`, shuts the runtime down with the bounded,
 non-fatal OTLP flush timeout (500 ms default), and writes the Result to
 stdout.
@@ -61,9 +61,11 @@ series.
 | `eshu_dp_security_alert_truncated_reads_total` | counter | `provider`, `operation` | Provider reads that hit `max_pages` before the provider stream ended, by closed endpoint operation (`list_repo_alerts`, `list_org_alerts`, plus the code/secret scanning repository and organization variants). |
 | `eshu_dp_security_alert_org_fanout_repositories_total` | counter | `provider`, `outcome` | Allowlisted repositories handled by the per-repository fan-out after a truncated org read, by closed outcome (`complete`, `truncated`, `failed`, `alerts_disabled`, `rate_limited`, `skipped_cap`, `stopped`). |
 
-Label values are bounded closed-set tokens: anything outside
-`[a-z0-9_.-]` (max 64 bytes) records as `unknown`, so an unexpected value can
-never create a new high-cardinality series. Labels never carry a repository,
+Label values are closed-set allowlists per label (`provider`, `status_class`,
+`kind`, `operation`, `outcome`): any value outside its explicit allowlist —
+including charset-valid values such as a repository or organization name —
+records as `unknown`, so an unexpected value can never create a new
+high-cardinality or leaky series. Labels never carry a repository,
 organization, URL, token, or provider body.
 
 ## Spans
