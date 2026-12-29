@@ -216,22 +216,3 @@ func BoundedFailureClass(v, fallback string) string {
 		return fallback
 	}
 }
-
-// BoundedLabelValue maps a candidate label value onto the bounded token
-// charset the SDK Telemetry validator accepts ([a-z0-9_.-], at most 64
-// bytes). Anything else records as fallback, so an unexpected value can
-// never inject a high-cardinality or leaky series label.
-func BoundedLabelValue(value, fallback string) string {
-	value = strings.TrimSpace(value)
-	if value == "" || len(value) > 64 {
-		return fallback
-	}
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' {
-			continue
-		}
-		return fallback
-	}
-	return value
-}
