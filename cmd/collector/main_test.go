@@ -20,8 +20,9 @@ import (
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 	"github.com/eshu-hq/eshu-sdk/collector/seed"
 
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
+
 	collector "github.com/eshu-hq/eshu-collector-security-alerts"
-	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
 

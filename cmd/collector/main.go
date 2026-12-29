@@ -6,18 +6,31 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"strings"
 	"time"
 
-	collector "github.com/eshu-hq/eshu-collector-security-alerts"
-	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
-	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
+	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 	"github.com/eshu-hq/eshu-sdk/collector/seed"
+	sdkotel "github.com/eshu-hq/eshu-sdk/otel"
+	"github.com/eshu-hq/eshu-sdk/runtimecontract/telemetrycontract"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+
+	collector "github.com/eshu-hq/eshu-collector-security-alerts"
+	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
+
+// telemetryDeps carries test-only telemetry hooks for runClaimWithDeps. The
+// zero value is the production path.
+type telemetryDeps struct {
+	disableGlobalProviders bool
+	spanProcessor          sdktrace.SpanProcessor
+}
 
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv, time.Now, nil); err != nil {
@@ -58,6 +71,20 @@ func runClaim(
 	now func() time.Time,
 	factory securityalert.ClientFactory,
 ) error {
+	return runClaimWithDeps(ctx, args, stdin, stdout, stderr, getenv, now, factory, telemetryDeps{})
+}
+
+func runClaimWithDeps(
+	ctx context.Context,
+	args []string,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+	getenv func(string) string,
+	now func() time.Time,
+	factory securityalert.ClientFactory,
+	tdeps telemetryDeps,
+) error {
 	flags := flag.NewFlagSet("collector", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	// --sdk-stdio is the documented process-adapter argument. Serving one
@@ -73,17 +100,49 @@ func runClaim(
 	if err != nil {
 		return err
 	}
+
+	// BootstrapCollector extracts W3C trace context from the request (or the
+	// TRACEPARENT/TRACESTATE environment fallback), records metrics for
+	// Result.Telemetry, exports bounded OTLP spans, and logs canonical JSON
+	// to stderr only, so stdout stays pure JSON collector.Result.
+	rtCtx, rt := bootstrapTelemetry(ctx, stderr, request, getenv, tdeps)
+
 	// The claim deadline is the initial lease expiry. The collector stops
 	// early with a retryable result of its own instead of being killed
 	// mid-request: it stops starting provider calls at the deadline minus
 	// min(2s, 5% of the time left).
-	runCtx, cancel, ok := claimContext(ctx, now(), request.Claim.Deadline)
+	runCtx, cancel, ok := claimContext(rtCtx, now(), request.Claim.Deadline)
 	defer cancel()
+
+	var result sdk.Result
+	var update *scopecursor.Update
 	if !ok {
-		return writeResult(stdout, collector.DeadlineExceededResult(request.Claim, now()))
+		result = collector.DeadlineExceededResult(request.Claim, now())
+	} else {
+		handler := collector.Handler{Getenv: getenv, Now: now, ClientFactory: factory, Log: stderr}
+		if rt != nil {
+			handler.Meter = rt.Meter(collector.ServiceName)
+			handler.Tracer = rt.Tracer(collector.ServiceName)
+			handler.Logger = rt.Logger
+		}
+		result, update = handler.HandleWithCursor(runCtx, request)
 	}
-	handler := collector.Handler{Getenv: getenv, Now: now, ClientFactory: factory, Log: stderr}
-	result, update := handler.HandleWithCursor(runCtx, request)
+	if rt != nil {
+		collectCtx := context.WithoutCancel(rtCtx)
+		if tel, telErr := rt.CollectTelemetry(collectCtx); telErr != nil {
+			rt.Logger.WarnContext(collectCtx, "collect telemetry delta failed",
+				telemetrycontract.EventAttr("collector.telemetry_collect_failed"),
+				slog.String("reason", "collect_failed"),
+			)
+		} else if tel != nil {
+			result.Telemetry = tel
+		}
+		logSummary(rtCtx, rt.Logger, result)
+		// Flush bounded OTLP spans before writing the result; shutdown is
+		// non-fatal and capped by the SDK default timeout.
+		_ = rt.Shutdown(context.WithoutCancel(rtCtx))
+	}
+	result = dropTelemetryOverCap(result, update, maxResultBytes(request.Config), stderr, rt)
 	if err := scopecursor.Encode(stdout, result, update); err != nil {
 		return fmt.Errorf("write result: %w", err)
 	}
@@ -112,13 +171,123 @@ func claimContext(ctx context.Context, now time.Time, deadline time.Time) (conte
 	return bounded, cancel, true
 }
 
-func writeResult(stdout io.Writer, result any) error {
-	encoded, err := json.Marshal(result)
+// bootstrapTelemetry runs BootstrapCollector for one claim. Telemetry is
+// strictly non-fatal: a bootstrap failure degrades to no Result.Telemetry
+// rather than failing the claim. TRACEPARENT/TRACESTATE are read through
+// the injectable getenv when the request carries no trace_context, so hosts
+// on legacy protocols still propagate via the process environment (the SDK
+// itself also falls back to the process env when TraceContext is nil).
+func bootstrapTelemetry(
+	ctx context.Context,
+	stderr io.Writer,
+	request collector.Request,
+	getenv func(string) string,
+	tdeps telemetryDeps,
+) (context.Context, *sdkotel.CollectorRuntime) {
+	sdkReq := request.SDKRequest()
+	if (sdkReq.TraceContext == nil || strings.TrimSpace(sdkReq.TraceContext.Traceparent) == "") && getenv != nil {
+		if tp := strings.TrimSpace(getenv("TRACEPARENT")); tp != "" {
+			sdkReq.TraceContext = &sdk.TraceContext{
+				Traceparent: tp,
+				Tracestate:  strings.TrimSpace(getenv("TRACESTATE")),
+			}
+		}
+	}
+	rtCtx, rt, err := sdkotel.BootstrapCollector(ctx, sdkotel.CollectorConfig{
+		ServiceName:            collector.ServiceName,
+		ServiceVersion:         collector.ServiceVersion,
+		Component:              "collector",
+		RuntimeRole:            "collector",
+		LogWriter:              stderr,
+		DisableGlobalProviders: tdeps.disableGlobalProviders,
+	}, sdkReq)
 	if err != nil {
-		return errors.New("encode result")
+		logBootstrapError(ctx, stderr, "collector.telemetry_bootstrap_failed", "bootstrap collector telemetry failed", "invalid_otlp_config")
+		return ctx, nil
 	}
-	if _, err := stdout.Write(append(encoded, '\n')); err != nil {
-		return fmt.Errorf("write result: %w", err)
+	if tdeps.spanProcessor != nil {
+		rt.TracerProvider.RegisterSpanProcessor(tdeps.spanProcessor)
 	}
-	return nil
+	return rtCtx, rt
+}
+
+// logSummary emits one canonical structured JSON log record to stderr via
+// the bootstrapped telemetrycontract logger. It carries counts and bounded
+// identifiers only: never a token, URL, or provider body.
+func logSummary(ctx context.Context, logger *slog.Logger, result sdk.Result) {
+	failureClass := ""
+	warningCount := 0
+	for _, status := range result.Statuses {
+		if status.FailureClass != "" {
+			failureClass = status.FailureClass
+		}
+		warningCount += status.WarningCount
+	}
+	attrs := []any{
+		telemetrycontract.EventAttr("collector.claim_completed"),
+		slog.String("state", securityalert.BoundedState(string(result.State))),
+		slog.Int("fact_count", len(result.Facts)),
+		slog.Int("warning_count", warningCount),
+	}
+	if failureClass != "" {
+		attrs = append(attrs, telemetrycontract.FailureClassAttr(securityalert.BoundedFailureClass(failureClass, "unknown")))
+	}
+	logger.InfoContext(ctx, "collector claim completed", attrs...)
+}
+
+func logBootstrapError(ctx context.Context, stderr io.Writer, event, msg, reason string) {
+	b, bErr := telemetrycontract.NewBootstrap(collector.ServiceName)
+	if bErr != nil {
+		return
+	}
+	tracedCtx := sdkotel.ExtractTraceContextFromEnv(ctx)
+	logger := telemetrycontract.NewLoggerWithWriter(b, "collector", "collector", stderr)
+	logger.ErrorContext(tracedCtx, msg,
+		telemetrycontract.EventAttr(event),
+		slog.String("reason", reason),
+	)
+}
+
+// maxResultBytes extracts limits.maxResultBytes from the activation config.
+func maxResultBytes(config map[string]any) int {
+	if config == nil {
+		return 0
+	}
+	raw, ok := config["limits"]
+	if !ok || raw == nil {
+		return 0
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return 0
+	}
+	var lim struct {
+		MaxResultBytes int `json:"maxResultBytes"`
+	}
+	if json.Unmarshal(b, &lim) != nil {
+		return 0
+	}
+	return lim.MaxResultBytes
+}
+
+// dropTelemetryOverCap drops Result.Telemetry when the marshaled result
+// would exceed limits.maxResultBytes, logging a bounded WARN.
+func dropTelemetryOverCap(result sdk.Result, update *scopecursor.Update, capBytes int, stderr io.Writer, rt *sdkotel.CollectorRuntime) sdk.Result {
+	if capBytes <= 0 || result.Telemetry == nil {
+		return result
+	}
+	payload, err := scopecursor.MarshalResult(result, update)
+	if err != nil || len(payload) <= capBytes {
+		return result
+	}
+	result.Telemetry = nil
+	if rt != nil && rt.Logger != nil {
+		rt.Logger.Warn("telemetry dropped: result exceeds max_result_bytes",
+			telemetrycontract.EventAttr("collector.telemetry_dropped_result_cap"),
+			slog.String("reason", "result_cap"),
+			slog.Int("max_result_bytes", capBytes))
+	} else if stderr != nil {
+		_, _ = fmt.Fprintln(stderr, `{"event":"collector.telemetry_dropped_result_cap","reason":"result_cap"}`)
+	}
+	return result
 }

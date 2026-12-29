@@ -8,12 +8,18 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"time"
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 	"github.com/eshu-hq/eshu-sdk/collector/transport"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	otelmetric "go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
-	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
 
@@ -28,11 +34,49 @@ type Handler struct {
 	// ClientFactory builds provider clients; nil selects the production
 	// GitHub Dependabot client so tests drive the source without a network.
 	ClientFactory securityalert.ClientFactory
-	// Log receives one bounded JSON diagnostic line per claim; nil discards
-	// it. The binary points it at stderr, which the extension host's process
-	// runner does not surface (it keeps only a byte count), so the line
-	// helps a local run and a test, not an operator in production.
+	// Log receives the bounded JSON diagnostic lines (failure, warning, and
+	// scope_cursor decision lines); nil discards them. The binary points it
+	// at stderr, which the extension host's process runner does not surface
+	// (it keeps only a byte count), so the lines help a local run and a
+	// test, not an operator in production. The durable operator signals are
+	// the Result.Telemetry deltas and the canonical Logger lines below.
 	Log io.Writer
+	// Meter, when set, records the eshu_dp_security_alert_* instruments on
+	// live OTEL instruments (securityalert.NewOTELMetricsRecorder) so the
+	// command relays them in sdk.Result.Telemetry. Nil keeps
+	// DiscardMetrics. Recorder creation is non-fatal: a failure falls back
+	// to DiscardMetrics.
+	Meter otelmetric.Meter
+	// Tracer, when set, emits the bounded security_alert.observe root span
+	// and one security_alert.fetch child span per collection, carrying
+	// only closed-set collector_kind, state, and failure_class tokens plus
+	// counts. Nil selects a no-op tracer.
+	Tracer trace.Tracer
+	// Logger, when set, receives one bounded canonical claim log line per
+	// HandleWithCursor call (state, failure class, counts). The command
+	// passes the BootstrapCollector Logger, which writes JSON to stderr so
+	// stdout stays pure JSON. Nil disables Handler-level logging.
+	Logger *slog.Logger
+}
+
+func (h Handler) tracer() trace.Tracer {
+	if h.Tracer != nil {
+		return h.Tracer
+	}
+	return noop.NewTracerProvider().Tracer("eshu-collector-security-alerts")
+}
+
+// metricsRecorder returns the live OTEL recorder when a Meter is bound and
+// the no-op recorder otherwise. Binding is non-fatal by design.
+func (h Handler) metricsRecorder(ctx context.Context) securityalert.MetricsRecorder {
+	if h.Meter == nil {
+		return securityalert.DiscardMetrics()
+	}
+	recorder, err := securityalert.NewOTELMetricsRecorder(h.Meter, ctx)
+	if err != nil {
+		return securityalert.DiscardMetrics()
+	}
+	return recorder
 }
 
 func (h Handler) now() time.Time {
@@ -78,8 +122,33 @@ func (h Handler) Handle(ctx context.Context, request Request) sdk.Result {
 // clean complete result advances the cursor to its freshness digest (plus
 // single-page validators) or collapses to ResultUnchanged with the stored
 // cursor preserved.
-func (h Handler) HandleWithCursor(ctx context.Context, request Request) (sdk.Result, *scopecursor.Update) {
+func (h Handler) HandleWithCursor(ctx context.Context, request Request) (result sdk.Result, update *scopecursor.Update) {
 	started := h.now()
+	ctx, span := h.tracer().Start(ctx, "security_alert.observe", trace.WithAttributes(
+		attribute.String("collector_kind", CollectorKind),
+	))
+	defer func() {
+		failureClass := resultFailureClass(result)
+		span.SetAttributes(
+			attribute.String("state", securityalert.BoundedState(string(result.State))),
+			attribute.String("failure_class", securityalert.BoundedFailureClass(failureClass, "none")),
+			attribute.Int("fact_count", len(result.Facts)),
+		)
+		if failureClass != "" {
+			span.SetStatus(codes.Error, securityalert.BoundedFailureClass(failureClass, "unknown"))
+		} else {
+			span.SetStatus(codes.Ok, "")
+		}
+		if h.Logger != nil {
+			h.Logger.InfoContext(ctx, "security_alert claim handled",
+				slog.String("state", securityalert.BoundedState(string(result.State))),
+				slog.String("failure_class", securityalert.BoundedFailureClass(failureClass, "none")),
+				slog.Int("fact_count", len(result.Facts)),
+				slog.Int("duration_ms", latencyMillis(h.now().Sub(started))),
+			)
+		}
+		span.End()
+	}()
 	claim := request.Claim
 
 	parsed, err := parseSettings(request.Config, h.getenv, claim.Scope.ID)
@@ -89,13 +158,14 @@ func (h Handler) HandleWithCursor(ctx context.Context, request Request) (sdk.Res
 		return terminalResult(claim, started, FailureInvalidConfig, reason), nil
 	}
 	if parsed.cursorInvalidReason != "" {
-		scopecursor.LogDecision(h.Log, scopecursor.DecisionIgnoredInvalid, parsed.cursorInvalidReason)
+		logScopeCursorDecision(h.Log, scopecursor.DecisionIgnoredInvalid, parsed.cursorInvalidReason)
 	}
 	source, err := securityalert.NewClaimedSource(securityalert.SourceConfig{
 		CollectorInstanceID: claim.InstanceID,
 		Targets:             parsed.targets,
 		ClientFactory:       h.ClientFactory,
 		Now:                 h.Now,
+		Metrics:             h.metricsRecorder(ctx),
 	})
 	if err != nil {
 		reason := configFailureReason(err)
@@ -104,12 +174,22 @@ func (h Handler) HandleWithCursor(ctx context.Context, request Request) (sdk.Res
 	}
 	fingerprint := cursorConfigFingerprint(claim, parsed.targets)
 	prior := priorETags(parsed, fingerprint, started)
-	outcome, err := source.CollectConditional(ctx, claim, prior)
+	fetchCtx, fetchSpan := h.tracer().Start(ctx, "security_alert.fetch", trace.WithAttributes(
+		attribute.String("collector_kind", CollectorKind),
+	))
+	outcome, err := source.CollectConditional(fetchCtx, claim, prior)
+	fetchSpan.SetAttributes(attribute.Int("fact_count", len(outcome.Result.Facts)))
+	if err != nil {
+		fetchSpan.SetStatus(codes.Error, "collect_failed")
+	} else {
+		fetchSpan.SetStatus(codes.Ok, "")
+	}
+	fetchSpan.End()
 	if err == nil {
 		if outcome.NotModified && len(prior) > 0 && !isUnconfirmedCursor(parsed.cursor.CursorValue) {
 			// Every enabled family answered 304 to a validator that was only
 			// sent under a matching guard and an unexpired backstop.
-			scopecursor.LogDecision(h.Log, scopecursor.DecisionUnchanged, "etag")
+			logScopeCursorDecision(h.Log, scopecursor.DecisionUnchanged, "etag")
 			return unchangedResult(claim, started, parsed.cursor.CursorValue), preservedCursor(parsed.cursor)
 		}
 		h.logWarnings(claim, outcome.Warnings)
@@ -162,6 +242,17 @@ func (h Handler) logWarnings(claim sdk.Claim, warnings map[string]int) {
 		return
 	}
 	_, _ = h.Log.Write(append(line, '\n'))
+}
+
+// resultFailureClass returns the first failure-class status token on the
+// result, or "" when the claim carries none.
+func resultFailureClass(result sdk.Result) string {
+	for _, status := range result.Statuses {
+		if status.FailureClass != "" {
+			return status.FailureClass
+		}
+	}
+	return ""
 }
 
 func (h Handler) writeLine(claim sdk.Claim, class, operation, reason string, count int) {

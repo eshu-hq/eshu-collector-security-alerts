@@ -8,6 +8,7 @@ Welcome in. This folder holds the deeper documentation for this collector, sorte
 | [Guides](guides/README.md) | Step-by-step help for real tasks: seeding, operating, troubleshooting, releasing |
 | [Configuration reference](reference/configuration.md) | Every config key, credentials and minimum GitHub permissions, limits, and fan-out |
 | [Fact kinds reference](reference/facts.md) | Every fact kind this collector can emit, mirroring `manifest.yaml` |
+| [Telemetry reference](reference/telemetry.md) | The `eshu_dp_security_alert_*` metrics, spans, canonical logs, and trace propagation |
 | [Architecture](architecture/README.md) | Where this sits inside Eshu, what it's made of, and the versions it pins |
 | [Diagrams](diagrams/README.md) | Every picture in one place, each with a plain-words version underneath |
 | [Examples](../examples/README.md) | Sample activation config and golden fixture walkthrough |

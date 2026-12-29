@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
+
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
 
