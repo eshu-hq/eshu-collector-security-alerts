@@ -26,6 +26,7 @@ type manifestFacts struct {
 	sdkProtocol       string
 	adapter           string
 	collectorKinds    []string
+	metricsPrefix     string
 	artifactImages    []string
 	emittedKinds      map[string][]string
 	emittedConfidence map[string][]string
@@ -78,6 +79,8 @@ func loadManifestFacts(t *testing.T) manifestFacts {
 			facts.sdkProtocol = fieldValue(stripped, "sdkProtocol:")
 		case strings.HasPrefix(stripped, "adapter:"):
 			facts.adapter = fieldValue(stripped, "adapter:")
+		case strings.HasPrefix(stripped, "metricsPrefix:"):
+			facts.metricsPrefix = fieldValue(stripped, "metricsPrefix:")
 		case strings.HasPrefix(stripped, "image:"):
 			facts.artifactImages = append(facts.artifactImages, fieldValue(stripped, "image:"))
 		}
@@ -245,6 +248,18 @@ func TestManifestMatchesContract(t *testing.T) {
 	}
 	if !reflect.DeepEqual(manifest.collectorKinds, []string{CollectorKind}) {
 		t.Fatalf("collectorKinds = %v, want [%s]", manifest.collectorKinds, CollectorKind)
+	}
+	if manifest.metricsPrefix != MetricsPrefix {
+		t.Fatalf("telemetry.metricsPrefix = %q, want %q", manifest.metricsPrefix, MetricsPrefix)
+	}
+	if manifest.metricsPrefix != "eshu_dp_security_alert_" {
+		t.Fatalf("telemetry.metricsPrefix = %q, want eshu_dp_security_alert_", manifest.metricsPrefix)
+	}
+	if MetricsPrefix != securityalert.MetricsPrefix {
+		t.Fatalf("MetricsPrefix = %q, producer MetricsPrefix = %q", MetricsPrefix, securityalert.MetricsPrefix)
+	}
+	if ServiceVersion != manifest.version {
+		t.Fatalf("ServiceVersion = %q, manifest version = %q", ServiceVersion, manifest.version)
 	}
 	if len(manifest.artifactImages) == 0 {
 		t.Fatal("manifest declares no artifacts")

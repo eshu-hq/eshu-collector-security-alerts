@@ -17,8 +17,8 @@ import (
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 
-	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 )
 
 // githubFake is one Dependabot repository listing served over HTTP. Pages and

@@ -7,14 +7,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 
-	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
 
@@ -273,7 +274,7 @@ func (h Handler) decideCursor(
 			result.Generation.FreshnessHint == parsed.cursor.CursorValue {
 			result.Generation.FreshnessHint = ""
 		}
-		scopecursor.LogDecision(h.Log, scopecursor.DecisionAdvanced, "unconfirmed")
+		logScopeCursorDecision(h.Log, scopecursor.DecisionAdvanced, "unconfirmed")
 		return result, unconfirmedCursor()
 	}
 	state := parsed.cursor
@@ -335,9 +336,65 @@ func (h Handler) validated(
 	reason string,
 ) (sdk.Result, *scopecursor.Update) {
 	if err := scopecursor.ValidateUpdate(update); err != nil {
-		scopecursor.LogDecision(h.Log, scopecursor.DecisionAdvanced, "invalid_update")
+		logScopeCursorDecision(h.Log, scopecursor.DecisionAdvanced, "invalid_update")
 		return result, unconfirmedCursor()
 	}
-	scopecursor.LogDecision(h.Log, decision, reason)
+	logScopeCursorDecision(h.Log, decision, reason)
 	return result, update
+}
+
+// logScopeCursorDecision writes one bounded scope_cursor diagnostic line.
+// The SDK scopecursor.LogDecision normalizes every reason outside its
+// invalid-reason set to "other", which would drop this collector's closed
+// sub-reasons (etag vs digest, guard mismatch, unconfirmed, invalid update).
+// This emitter keeps the identical JSON shape with its own closed allowlist:
+// any decision or reason outside the allowlist records as "other", so an
+// unexpected value can never leak an unbounded token onto stderr.
+func logScopeCursorDecision(w io.Writer, decision scopecursor.Decision, reason string) {
+	if w == nil {
+		return
+	}
+	record := struct {
+		Event          string               `json:"event"`
+		CursorDecision scopecursor.Decision `json:"cursor_decision"`
+		Reason         string               `json:"reason,omitempty"`
+	}{
+		Event:          "scope_cursor",
+		CursorDecision: boundedCursorDecision(decision),
+		Reason:         boundedCursorReason(reason),
+	}
+	_ = json.NewEncoder(w).Encode(record)
+}
+
+func boundedCursorDecision(decision scopecursor.Decision) scopecursor.Decision {
+	switch decision {
+	case scopecursor.DecisionMiss,
+		scopecursor.DecisionUnchanged,
+		scopecursor.DecisionAdvanced,
+		scopecursor.DecisionHeld,
+		scopecursor.DecisionIgnoredInvalid,
+		scopecursor.DecisionBackstopForced:
+		return decision
+	default:
+		return scopecursor.Decision("other")
+	}
+}
+
+func boundedCursorReason(reason string) string {
+	switch reason {
+	case "",
+		"etag",
+		"digest",
+		"unconfirmed",
+		"guard_mismatch",
+		"invalid_update",
+		scopecursor.InvalidReasonNotObject,
+		scopecursor.InvalidReasonDecodeFailed,
+		scopecursor.InvalidReasonBoundsExceeded,
+		scopecursor.InvalidReasonInvalidTime,
+		scopecursor.InvalidReasonInvalidMetadata:
+		return reason
+	default:
+		return "other"
+	}
 }

@@ -48,6 +48,5 @@ spec:
         - 1.0.0
       sourceConfidence:
         - reported
-  # No telemetry section: the collector emits no metrics, so it declares no
-  # component-owned metric prefix. The claim result's failure class is the
-  # operator signal.
+  telemetry:
+    metricsPrefix: eshu_dp_security_alert_

@@ -18,7 +18,7 @@ The main signal is the failure class on the claim result, and it's worth reading
 
 The collector also writes one JSON diagnostic line per claim to standard error, with claim identity, failure class, operation, and the bounded reason. Never a token, web address, or provider body. The host drops that text and keeps only a byte count, so the line helps only in a local run or in tests.
 
-This collector emits no metrics and declares no metric prefix in its manifest. A recorder seam exists in code for host wiring (`securityalert.MetricsRecorder`), but with no recorder wired, nothing is recorded. Treat the claim's failure class as your operator signal.
+Beyond the failure class, every claim records the six `eshu_dp_security_alert_*` metrics (provider requests, fetch latency, rate limits, facts emitted, truncated reads, and org fan-out outcomes) as live deltas on the claim result for the host to replay, plus bounded tracing spans and canonical JSON logs on standard error. The full surface — metric names, labels, spans, log fields, and environment variables — is in [the telemetry reference](../reference/telemetry.md).
 
 ## Troubleshoot a failing feed
 

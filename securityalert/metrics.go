@@ -11,10 +11,13 @@ import (
 
 // MetricsRecorder is the host-wired seam for collector telemetry. The
 // in-tree producer records eshu_dp_security_alert_* signals on core-owned
-// instruments; those instruments stay core-owned after extraction. The
-// extracted producer records the same call sites against this minimal
-// interface so a host can adapt them to its own signals. A nil recorder
-// disables recording. DiscardMetrics returns the no-op recorder.
+// instruments. This extracted producer records the same call sites against
+// this minimal interface: the collector adapter wires
+// NewOTELMetricsRecorder so the same names are recorded on OTEL
+// instruments and relayed to the host in sdk.Result.Telemetry, while a
+// host embedding the producer directly may adapt them to its own signals.
+// A nil recorder disables recording. DiscardMetrics returns the no-op
+// recorder.
 type MetricsRecorder interface {
 	// RecordFetch records one bounded provider request and its latency.
 	RecordFetch(provider string, statusClass string, latency time.Duration)

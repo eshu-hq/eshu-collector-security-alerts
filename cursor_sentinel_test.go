@@ -12,8 +12,8 @@ import (
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 
-	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 )
 
 // assertUnconfirmedSentinel verifies that update is the exact explicit

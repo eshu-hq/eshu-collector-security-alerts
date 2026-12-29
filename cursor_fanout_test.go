@@ -10,8 +10,8 @@ import (
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 
-	"github.com/eshu-hq/eshu-collector-security-alerts/internal/scopecursor"
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 )
 
 // fanoutClient serves an organization read that hit its page bound and one
