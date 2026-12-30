@@ -283,8 +283,19 @@ jobs:
           go install github.com/rhysd/actionlint/cmd/actionlint@${{ env.ACTIONLINT_VERSION }}
           actionlint
 
+  docs-check:
+    name: docs-check
+    permissions:
+      contents: read
+    uses: eshu-hq/.github/.github/workflows/docs-check.yml@84ec542767d3c917279e78f09f7a8b15092ce055
+    with:
+      require-readme: true
+      require-agents-md: true
+      require-telemetry-doc: true
+      require-doc-go: true
+
   ci-complete:
-    needs: [changes, lint, test, race, shell, image, govulncheck, gosec, actionlint]
+    needs: [changes, lint, test, race, shell, image, govulncheck, gosec, actionlint, docs-check]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
