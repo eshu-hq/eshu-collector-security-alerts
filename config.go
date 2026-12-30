@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
+	"github.com/eshu-hq/eshu-sdk/collector/stdio"
 
 	"github.com/eshu-hq/eshu-collector-security-alerts/securityalert"
 )
@@ -191,7 +192,7 @@ func parseSettings(config map[string]any, getenv func(string) string, claimScope
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&decoded); err != nil {
-		return settings{}, fmt.Errorf("decode config: %s", decodeReason(err))
+		return settings{}, fmt.Errorf("decode config: %s", stdio.DecodeReason(err))
 	}
 	if len(decoded.Targets) == 0 {
 		return settings{}, fmt.Errorf("config targets are required")
@@ -262,7 +263,7 @@ func extractHostAppToken(config map[string]any) (hostAppToken, error) {
 	decoder := json.NewDecoder(strings.NewReader(string(encoded)))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&decoded); err != nil {
-		return hostAppToken{}, &configError{reason: reasonMalformedHostKey, msg: fmt.Sprintf("decode %s: %s", hostGitHubAppTokenKey, decodeReason(err))}
+		return hostAppToken{}, &configError{reason: reasonMalformedHostKey, msg: fmt.Sprintf("decode %s: %s", hostGitHubAppTokenKey, stdio.DecodeReason(err))}
 	}
 	return hostAppToken{
 		Token:   strings.TrimSpace(decoded.Token),
