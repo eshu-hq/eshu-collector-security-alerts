@@ -106,6 +106,9 @@ func validateRequestClaim(claim sdk.Claim) error {
 	return nil
 }
 
+// decodeReason maps a JSON decode failure to a bounded reason. It never
+// echoes err.Error(): the stdlib unknown-field message quotes the untrusted
+// key name verbatim, and any other unclassified message could do the same.
 func decodeReason(err error) string {
 	var syntax *json.SyntaxError
 	if errors.As(err, &syntax) {
@@ -115,5 +118,13 @@ func decodeReason(err error) string {
 	if errors.As(err, &typeErr) {
 		return fmt.Sprintf("field %q has the wrong type", typeErr.Field)
 	}
-	return strings.TrimSpace(strings.TrimPrefix(err.Error(), "json: "))
+	// The SDK wraps request decode errors ("decode SDK request: %w"), so
+	// check each error in the chain for the stdlib prefix rather than only
+	// the outermost message.
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if strings.HasPrefix(e.Error(), "json: unknown field") {
+			return "unknown field"
+		}
+	}
+	return "malformed JSON"
 }
