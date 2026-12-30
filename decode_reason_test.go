@@ -6,6 +6,8 @@ package collector
 import (
 	"strings"
 	"testing"
+
+	"github.com/eshu-hq/eshu-sdk/collector/stdio"
 )
 
 // unknownFieldCanary is a secret-like unknown JSON key name. Decode errors
@@ -81,10 +83,10 @@ func TestParseSettingsHostTokenUnknownFieldIsNotEchoed(t *testing.T) {
 
 // TestDecodeErrorsNeverEchoAttackerCanary proves every decode entry point
 // classifies failures to exactly the shared fail-closed reason strings. An
-// unknown-field canary, a map-key canary riding inside the config object, a
-// mistyped field (the UnmarshalTypeError.Field channel that also carries map
-// keys), trailing JSON, and empty input all report fixed reasons that never
-// echo the hostile name.
+// unknown-field canary, a map-key canary riding a genuine UnmarshalTypeError
+// (whose raw error names the hostile key), a mistyped field, trailing JSON,
+// and empty input all report fixed reasons that never echo the hostile name,
+// as do the activation-config unknown-field and wrong-type decodes.
 func TestDecodeErrorsNeverEchoAttackerCanary(t *testing.T) {
 	t.Parallel()
 
@@ -102,11 +104,24 @@ func TestDecodeErrorsNeverEchoAttackerCanary(t *testing.T) {
 		t.Fatalf("ParseRequest() error = %q, want the fixed unknown-field reason without the canary", got)
 	}
 
-	mapKey := strings.Replace(base, `"claim":`, `"config":{"`+canary+`":{"nested":true}},"smuggled":1,"claim":`, 1)
-	if _, err := ParseRequest(strings.NewReader(mapKey)); err == nil {
-		t.Fatal("ParseRequest(map-key canary) error = nil, want rejection")
-	} else if got := err.Error(); got != "decode request: unknown field" {
-		t.Fatalf("ParseRequest() error = %q, want the fixed unknown-field reason without the canary", got)
+	// An unparsable integer map key proves the UnmarshalTypeError channel,
+	// which echoes the hostile key text in the raw error, still classifies
+	// to the fixed type reason without echoing the key. (A mistyped map
+	// value only names the field, so map[string]int cannot carry the key.)
+	var mapTarget struct {
+		M map[int]string `json:"m"`
+	}
+	rawErr := stdio.DecodeRequest(strings.NewReader(`{"m":{"`+canary+`":"v"}}`), &mapTarget)
+	if rawErr == nil {
+		t.Fatal("stdio.DecodeRequest(map-key canary) error = nil, want rejection")
+	}
+	if !strings.Contains(rawErr.Error(), canary) {
+		t.Fatalf("stdio.DecodeRequest() error = %q, want it to carry the canary map key", rawErr)
+	}
+	if got := stdio.DecodeReason(rawErr); got != "field has the wrong type" {
+		t.Fatalf("stdio.DecodeReason() = %q, want the fixed type reason without the canary", got)
+	} else if strings.Contains(got, canary) {
+		t.Fatalf("stdio.DecodeReason() = %q, want no canary in the reason", got)
 	}
 
 	wrongType := strings.Replace(base, `"attempt":1`, `"attempt":"one"`, 1)
@@ -138,6 +153,14 @@ func TestDecodeErrorsNeverEchoAttackerCanary(t *testing.T) {
 		t.Fatal("parseSettings(unknown field) error = nil, want rejection")
 	} else if got := err.Error(); got != "decode config: unknown field" {
 		t.Fatalf("parseSettings() error = %q, want the fixed unknown-field reason without the canary", got)
+	}
+
+	if _, err := parseSettings(map[string]any{
+		"targets": canary,
+	}, func(string) string { return "x" }, hostMintedScope); err == nil {
+		t.Fatal("parseSettings(wrong type) error = nil, want rejection")
+	} else if got := err.Error(); got != "decode config: field has the wrong type" {
+		t.Fatalf("parseSettings() error = %q, want the fixed type reason without the canary", got)
 	}
 }
 
