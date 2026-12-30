@@ -5,7 +5,6 @@ package collector
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -57,7 +56,7 @@ func ParseRequest(r io.Reader) (Request, error) {
 	}
 	var request Request
 	if err := stdio.DecodeRequest(bytes.NewReader(raw), &request); err != nil {
-		return Request{}, fmt.Errorf("decode request: %s", decodeReason(err))
+		return Request{}, fmt.Errorf("decode request: %s", stdio.DecodeReason(err))
 	}
 	if err := stdio.RequireProtocol(request.ProtocolVersion, sdk.ProtocolVersionV1Alpha1); err != nil {
 		return Request{}, err
@@ -104,27 +103,4 @@ func validateRequestClaim(claim sdk.Claim) error {
 		return errors.New("claim.deadline is required")
 	}
 	return nil
-}
-
-// decodeReason maps a JSON decode failure to a bounded reason. It never
-// echoes err.Error(): the stdlib unknown-field message quotes the untrusted
-// key name verbatim, and any other unclassified message could do the same.
-func decodeReason(err error) string {
-	var syntax *json.SyntaxError
-	if errors.As(err, &syntax) {
-		return "malformed JSON"
-	}
-	var typeErr *json.UnmarshalTypeError
-	if errors.As(err, &typeErr) {
-		return fmt.Sprintf("field %q has the wrong type", typeErr.Field)
-	}
-	// The SDK wraps request decode errors ("decode SDK request: %w"), so
-	// check each error in the chain for the stdlib prefix rather than only
-	// the outermost message.
-	for e := err; e != nil; e = errors.Unwrap(e) {
-		if strings.HasPrefix(e.Error(), "json: unknown field") {
-			return "unknown field"
-		}
-	}
-	return "malformed JSON"
 }

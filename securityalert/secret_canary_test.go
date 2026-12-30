@@ -349,3 +349,30 @@ func TestSanitizeURLAndSDKURLRedactEquivalence(t *testing.T) {
 		t.Fatalf("sanitizeURL(purl) = %q, want pkg:npm/lodash@4.17.21", got)
 	}
 }
+
+// TestSanitizeURLStripsFragmentsAndSubstringKeys proves the shared sanitizer
+// redacts strictly tighter than the old local copy: fragments are cleared
+// and a query key merely containing a sensitive substring is dropped, while
+// benign keys survive.
+func TestSanitizeURLStripsFragmentsAndSubstringKeys(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"fragment stripped", "https://github.com/example-org/example-repo/security/dependabot/42#readme", "https://github.com/example-org/example-repo/security/dependabot/42"},
+		{"substring key dropped", "https://api.github.com/repos/o/r/dependabot/alerts?repo_token=abc&state=open", "https://api.github.com/repos/o/r/dependabot/alerts?state=open"},
+		{"exact key dropped", "https://api.github.com/repos/o/r/dependabot/alerts?token=abc&state=open", "https://api.github.com/repos/o/r/dependabot/alerts?state=open"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := sanitizeURL(tc.value); got != tc.want {
+				t.Fatalf("sanitizeURL(%q) = %q, want %q", tc.value, got, tc.want)
+			}
+		})
+	}
+}
