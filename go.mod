@@ -3,10 +3,10 @@ module github.com/eshu-hq/eshu-collector-security-alerts
 go 1.26.12
 
 require (
-	github.com/eshu-hq/eshu-sdk/collector v0.6.1-0.20261231032834-2202b6d45a55
+	github.com/eshu-hq/eshu-sdk/collector v0.6.1
 	github.com/eshu-hq/eshu-sdk/factschema v0.4.0
 	github.com/eshu-hq/eshu-sdk/otel v0.1.0
-	github.com/eshu-hq/eshu-sdk/runtimecontract v0.5.0
+	github.com/eshu-hq/eshu-sdk/runtimecontract v0.6.1
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/metric v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
