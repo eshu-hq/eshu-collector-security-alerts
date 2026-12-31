@@ -71,7 +71,13 @@ For how Eshu plans claims, correlates security alerts in the graph, and serves q
 ## Development
 
 Run `make ci` to run the same lint, test, and race checks that CI runs (note: `COVERAGE_FLOOR` is currently `66.1%` in `Makefile` and `.github/workflows/ci.yml`).
-To exercise one claim locally from a file, pass a `collector-sdk/v1alpha1` request JSON on stdin:
+To run the offline producer-fixture conformance check (zero network, zero real credentials):
+
+```bash
+go test -v -count=1 -run TestProducerFixtureConformance ./...
+```
+
+To exercise one claim locally from a file, export `GITHUB_TOKEN` (a read-only token for the target repository) and pass a `collector-sdk/v1alpha1` request JSON on stdin:
 
 ```bash
 cat <<'EOF' > request.json

@@ -1,0 +1,258 @@
+{
+  "claim": {
+    "attempt": 1,
+    "collector_kind": "security_alert",
+    "component_id": "dev.eshu.collector.security_alerts",
+    "config_handle": "component-config:security-alert",
+    "deadline": "2026-06-01T12:00:00Z",
+    "fencing_token": "fence-1",
+    "generation_id": "canonical-generation-283adc00118c101d",
+    "instance_id": "security-alert-primary",
+    "scope": {
+      "id": "security-alert:github:example-org/example-repo",
+      "kind": "security_alert"
+    },
+    "source_run_id": "run-conformance-1",
+    "source_system": "security_alert",
+    "work_item_id": "work-conformance-1"
+  },
+  "facts": [
+    {
+      "kind": "security_alert.code_scanning_alert",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "category": "go-analysis",
+        "collection_coverage_state": "complete",
+        "collection_pages_fetched": 1,
+        "collection_state_filter": "all",
+        "collection_truncated": false,
+        "collector_instance_id": "security-alert-primary",
+        "commit_sha": "0123456789abcdef0123456789abcdef01234567",
+        "correlation_anchors": [
+          "CWE-89",
+          "github_code_scanning:security-alert:github:example-org/example-repo:5"
+        ],
+        "created_at": "2026-05-20T12:00:00Z",
+        "cwes": [
+          "CWE-89"
+        ],
+        "end_column": 24,
+        "end_line": 9,
+        "file_path": "db.go",
+        "provider": "github_code_scanning",
+        "provider_alert_id": "github_code_scanning:security-alert:github:example-org/example-repo:5",
+        "provider_alert_number": 5,
+        "provider_repository_id": "github.example.test/example-org/example-repo",
+        "provider_state": "open",
+        "ref": "refs/heads/main",
+        "repository_id": "security-alert:github:example-org/example-repo",
+        "rule_id": "go/sql-injection",
+        "rule_name": "SQL injection",
+        "rule_severity": "error",
+        "severity": "high",
+        "source_freshness": "active",
+        "source_url": "https://github.example.test/example-org/example-repo/security/code-scanning/5",
+        "start_column": 2,
+        "start_line": 7,
+        "tool_name": "CodeQL",
+        "tool_version": "2.20.0",
+        "updated_at": "2026-05-23T10:15:00Z"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "reported",
+      "source_ref": {
+        "fact_key": "d097b3064f9899306647e58426c0476bd177e6dfe82a43c7644a9c51f6d43382",
+        "generation_id": "canonical-generation-283adc00118c101d",
+        "record_id": "github_code_scanning:security-alert:github:example-org/example-repo:5",
+        "scope_id": "security-alert:github:example-org/example-repo",
+        "source_system": "security_alert",
+        "uri": "https://api.example.test"
+      },
+      "stable_key": "d097b3064f9899306647e58426c0476bd177e6dfe82a43c7644a9c51f6d43382"
+    },
+    {
+      "kind": "security_alert.repository_alert",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "collection_coverage_state": "complete",
+        "collection_pages_fetched": 1,
+        "collection_state_filter": "open,fixed,dismissed,auto_dismissed",
+        "collection_truncated": false,
+        "collector_instance_id": "security-alert-primary",
+        "correlation_anchors": [
+          "CVE-2026-0001",
+          "GHSA-abcd-1234",
+          "github_dependabot:security-alert:github:example-org/example-repo:42",
+          "npm://registry.npmjs.org/@scope/left-pad"
+        ],
+        "created_at": "2026-05-20T12:00:00Z",
+        "cve_ids": [
+          "CVE-2026-0001"
+        ],
+        "cvss": {
+          "score": 9.8,
+          "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+        },
+        "cwes": [
+          {
+            "cwe_id": "CWE-79",
+            "name": "Cross-site Scripting"
+          }
+        ],
+        "dependency_scope": "runtime",
+        "description": "Synthetic advisory description",
+        "dismissed_at": "",
+        "ecosystem": "npm",
+        "epss": {
+          "percentage": "0.721",
+          "percentile": "0.981"
+        },
+        "fixed_at": "",
+        "ghsa_ids": [
+          "GHSA-abcd-1234"
+        ],
+        "manifest_path": "package-lock.json",
+        "package_id": "npm://registry.npmjs.org/@scope/left-pad",
+        "package_name": "@scope/left-pad",
+        "patched_version": "1.2.3",
+        "provider": "github_dependabot",
+        "provider_alert_id": "github_dependabot:security-alert:github:example-org/example-repo:42",
+        "provider_alert_number": 42,
+        "provider_state": "open",
+        "relationship": "direct",
+        "repository_id": "security-alert:github:example-org/example-repo",
+        "severity": "critical",
+        "source_freshness": "active",
+        "source_url": "https://github.example.test/example-org/example-repo/security/dependabot/42",
+        "summary": "Synthetic advisory",
+        "updated_at": "2026-05-23T10:15:00Z",
+        "vulnerable_range": "<1.2.3"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "reported",
+      "source_ref": {
+        "fact_key": "b670abea59577b18bca99651ad8f3da352c97d7afa2ae19970d19fcf3273ec4d",
+        "generation_id": "canonical-generation-283adc00118c101d",
+        "record_id": "github_dependabot:security-alert:github:example-org/example-repo:42",
+        "scope_id": "security-alert:github:example-org/example-repo",
+        "source_system": "security_alert",
+        "uri": "https://api.example.test"
+      },
+      "stable_key": "b670abea59577b18bca99651ad8f3da352c97d7afa2ae19970d19fcf3273ec4d"
+    },
+    {
+      "kind": "security_alert.scanning_coverage",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "alert_count": 1,
+        "alert_kind": "secret_scanning",
+        "collection_coverage_state": "complete",
+        "collection_pages_fetched": 1,
+        "collection_state_filter": "all",
+        "collection_truncated": false,
+        "collector_instance_id": "security-alert-primary",
+        "provider": "github_secret_scanning",
+        "source_freshness": "active"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "reported",
+      "source_ref": {
+        "fact_key": "4cde193e31529ad5c341307149c1e7bf4c6e687247b6e3566b8e5198c76db5ca",
+        "generation_id": "canonical-generation-283adc00118c101d",
+        "record_id": "4cde193e31529ad5c341307149c1e7bf4c6e687247b6e3566b8e5198c76db5ca",
+        "scope_id": "security-alert:github:example-org/example-repo",
+        "source_system": "security_alert",
+        "uri": "https://api.example.test"
+      },
+      "stable_key": "4cde193e31529ad5c341307149c1e7bf4c6e687247b6e3566b8e5198c76db5ca"
+    },
+    {
+      "kind": "security_alert.scanning_coverage",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "alert_count": 1,
+        "alert_kind": "code_scanning",
+        "collection_coverage_state": "complete",
+        "collection_pages_fetched": 1,
+        "collection_state_filter": "all",
+        "collection_truncated": false,
+        "collector_instance_id": "security-alert-primary",
+        "provider": "github_code_scanning",
+        "source_freshness": "active"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "reported",
+      "source_ref": {
+        "fact_key": "6f37abe94aa28455a3059db4cc5caa44005de2eeae7e26688e32f7d803879f3b",
+        "generation_id": "canonical-generation-283adc00118c101d",
+        "record_id": "6f37abe94aa28455a3059db4cc5caa44005de2eeae7e26688e32f7d803879f3b",
+        "scope_id": "security-alert:github:example-org/example-repo",
+        "source_system": "security_alert",
+        "uri": "https://api.example.test"
+      },
+      "stable_key": "6f37abe94aa28455a3059db4cc5caa44005de2eeae7e26688e32f7d803879f3b"
+    },
+    {
+      "kind": "security_alert.secret_scanning_alert",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "collection_coverage_state": "complete",
+        "collection_pages_fetched": 1,
+        "collection_state_filter": "all",
+        "collection_truncated": false,
+        "collector_instance_id": "security-alert-primary",
+        "commit_sha": "fedcba9876543210fedcba9876543210fedcba98",
+        "correlation_anchors": [
+          "github_secret_scanning:security-alert:github:example-org/example-repo:6"
+        ],
+        "created_at": "2026-05-20T12:00:00Z",
+        "end_column": 40,
+        "end_line": 1,
+        "file_path": ".env",
+        "location_type": "commit",
+        "multi_repo": false,
+        "provider": "github_secret_scanning",
+        "provider_alert_id": "github_secret_scanning:security-alert:github:example-org/example-repo:6",
+        "provider_alert_number": 6,
+        "provider_repository_id": "github.example.test/example-org/example-repo",
+        "provider_state": "open",
+        "publicly_leaked": false,
+        "push_protection_bypassed": true,
+        "repository_id": "security-alert:github:example-org/example-repo",
+        "secret_type": "github_personal_access_token",
+        "secret_type_display_name": "GitHub Personal Access Token",
+        "source_freshness": "active",
+        "source_url": "https://github.example.test/example-org/example-repo/security/secret-scanning/6",
+        "start_column": 1,
+        "start_line": 1,
+        "updated_at": "2026-05-23T10:15:00Z",
+        "validity": "active"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "reported",
+      "source_ref": {
+        "fact_key": "ec855bc267ba6db93a16a1a53f4e2fbf3aaf66296381f62d41148d04cd0ccade",
+        "generation_id": "canonical-generation-283adc00118c101d",
+        "record_id": "github_secret_scanning:security-alert:github:example-org/example-repo:6",
+        "scope_id": "security-alert:github:example-org/example-repo",
+        "source_system": "security_alert",
+        "uri": "https://api.example.test"
+      },
+      "stable_key": "ec855bc267ba6db93a16a1a53f4e2fbf3aaf66296381f62d41148d04cd0ccade"
+    }
+  ],
+  "generation": {
+    "freshness_hint": "sha256:6974ffca5b1f27b3d036595411017fc4b832496341387dfc6c7a2865d314bd0c",
+    "id": "canonical-generation-283adc00118c101d",
+    "observed_at": "2000-01-01T00:00:00Z",
+    "trusted_deletion": true
+  },
+  "protocol_version": "collector-sdk/v1alpha1",
+  "state": "complete",
+  "statuses": [
+    {
+      "class": "complete",
+      "fact_count": 5
+    }
+  ]
+}
