@@ -18,7 +18,7 @@ spec:
     adapter: process
   artifacts:
     - platform: linux/amd64
-      image: ghcr.io/eshu-hq/eshu-collector-security-alerts@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      image: ghcr.io/eshu-hq/eshu-collector-security-alerts@sha256:cb4726bc50851911fbc303df716bda0c3ee7c811ae02caa0cfc07eb56367f023
   emittedFacts:
     - kind: security_alert.repository_alert
       payloadSchemaRef: security_alert.repository_alert

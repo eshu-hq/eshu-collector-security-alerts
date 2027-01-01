@@ -284,6 +284,9 @@ func TestManifestMatchesContract(t *testing.T) {
 		if !strings.HasPrefix(image, artifactRepository+"@sha256:") {
 			t.Fatalf("artifact image %q is not the %s GHCR image", image, artifactRepository)
 		}
+		if strings.HasSuffix(image, "@sha256:"+strings.Repeat("0", 64)) {
+			t.Fatalf("artifact image %q still carries the all-zero placeholder digest", image)
+		}
 	}
 	// Every security_alert kind carries ReducerDomain
 	// security_alert_reconciliation in Eshu core's fact-kind registry.
