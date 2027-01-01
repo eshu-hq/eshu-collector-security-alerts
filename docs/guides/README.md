@@ -10,7 +10,7 @@ The published image is `ghcr.io/eshu-hq/eshu-collector-security-alerts`. It hold
 collector seed --dest /component [--image-ref ghcr.io/eshu-hq/eshu-collector-security-alerts@sha256:<digest>]
 ```
 
-That writes `/component/collector` (mode 0755) and `/component/manifest.yaml`. The `--image-ref` flag, or the `COLLECTOR_IMAGE_REF` environment variable when the flag is absent, stamps the exact deployed image reference into the manifest. The flag wins when both are set. This step exists because an image can't contain its own digest, so the manifest in this repository keeps an all-zero placeholder digest on purpose. A bad image reference fails before any file is written. The [deployment diagram](../diagrams/README.md#deployment-and-seed) draws the whole flow.
+That writes `/component/collector` (mode 0755) and `/component/manifest.yaml`. The `--image-ref` flag, or the `COLLECTOR_IMAGE_REF` environment variable when the flag is absent, stamps the exact deployed image reference into the manifest. The flag wins when both are set. This step exists because an image can't contain its own digest, so the image's embedded manifest can't name itself. The repository manifest may carry the all-zero placeholder or a published release digest; either way the seeded copy names the image actually deployed. A bad image reference fails before any file is written. The [deployment diagram](../diagrams/README.md#deployment-and-seed) draws the whole flow.
 
 ## Operate it day to day
 

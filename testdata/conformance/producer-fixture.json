@@ -2,7 +2,7 @@
   "claim": {
     "attempt": 1,
     "collector_kind": "security_alert",
-    "component_id": "dev.eshu.collector.security_alerts",
+    "component_id": "dev.eshu.collector.security-alerts",
     "config_handle": "component-config:security-alert",
     "deadline": "2026-06-01T12:00:00Z",
     "fencing_token": "fence-1",
