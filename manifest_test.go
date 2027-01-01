@@ -13,10 +13,10 @@ import (
 )
 
 // manifestFacts is the subset of manifest.yaml this repository asserts: the
-// component identity, the SDK protocol, digest-pinned placeholder artifacts,
-// and the emitted fact kinds with their schema versions and source
-// confidence. The manifest is hand-maintained and tiny; a line scanner keeps
-// this package free of a YAML dependency for one gate.
+// component identity, the SDK protocol, digest-pinned artifacts, the emitted
+// fact kinds with their schema versions and source confidence, and the
+// reducer consumer contract. The manifest is hand-maintained and tiny; a line
+// scanner keeps this package free of a YAML dependency for one gate.
 type manifestFacts struct {
 	apiVersion        string
 	kind              string
@@ -28,6 +28,7 @@ type manifestFacts struct {
 	collectorKinds    []string
 	metricsPrefix     string
 	artifactImages    []string
+	reducerPhases     []string
 	emittedKinds      map[string][]string
 	emittedConfidence map[string][]string
 }
@@ -46,6 +47,7 @@ func loadManifestFacts(t *testing.T) manifestFacts {
 	}
 	var (
 		inEmitted    bool
+		inPhases     bool
 		inList       string // "versions" or "confidence" for the current kind
 		currentKind  string
 		currentImage bool
@@ -62,6 +64,20 @@ func loadManifestFacts(t *testing.T) manifestFacts {
 		if stripped == "emittedFacts:" {
 			inEmitted = true
 			inList = ""
+			continue
+		}
+		// consumerContracts.reducer.phases is the only "phases:" key.
+		if inPhases {
+			if strings.HasPrefix(stripped, "- ") {
+				facts.reducerPhases = append(facts.reducerPhases, fieldValue(stripped, "-"))
+				continue
+			}
+			if stripped != "" {
+				inPhases = false
+			}
+		}
+		if stripped == "phases:" {
+			inPhases = true
 			continue
 		}
 		switch {
@@ -143,7 +159,11 @@ func appendInlineList(dst []string, line string) []string {
 	return dst
 }
 
-// digestPinned reports whether image carries a full sha256 digest reference.
+// artifactRepository is the only image repository the manifest may pin.
+const artifactRepository = "ghcr.io/eshu-hq/eshu-collector-security-alerts"
+
+// digestPinned reports whether image carries a full lowercase sha256 digest
+// reference (`@sha256:[0-9a-f]{64}`), the form the release pipeline records.
 func digestPinned(image string) bool {
 	at := strings.LastIndex(image, "@sha256:")
 	if at < 0 {
@@ -154,23 +174,16 @@ func digestPinned(image string) bool {
 		return false
 	}
 	for _, c := range digest {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
 	}
 	return true
 }
 
-// placeholderDigest is the artifact digest the repository manifest carries
-// permanently. manifest.yaml is go:embed'ed into the binary, so a digest
-// written into it would belong to an older build than the image that embeds
-// it. The deployed digest is stamped at deploy time by `collector seed
-// --image-ref` instead (see docs/guides/README.md).
-const placeholderDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-
 // TestDigestPinnedBoundary pins the hex predicate down: every range edge on
 // both sides must classify correctly, so a one-sided mutant (e.g. `>` to
-// `>=`) fails this test instead of hiding behind the all-zeros placeholder.
+// `>=`) fails this test.
 func TestDigestPinnedBoundary(t *testing.T) {
 	t.Parallel()
 
@@ -180,8 +193,8 @@ func TestDigestPinnedBoundary(t *testing.T) {
 	valid := []string{
 		"0000000000000000000000000000000000000000000000000000000000000000",
 		"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-		"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
-		"0123456789abcdefABCDEF0123456789abcdefABCDEF0123456789abcdefABCD",
+		"99999999999999999999999999999999999999999999999999999999999999aa",
+		"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
 	for _, d := range valid {
 		if !digestPinned(pin(d)) {
@@ -189,12 +202,14 @@ func TestDigestPinnedBoundary(t *testing.T) {
 		}
 	}
 	invalid := []string{
-		// Just outside each accepted range.
+		// Just outside each accepted range, plus the uppercase forms the
+		// lowercase-only digest form rejects.
 		"000000000000000000000000000000000000000000000000000000000000000g",
-		"000000000000000000000000000000000000000000000000000000000000000G",
 		"000000000000000000000000000000000000000000000000000000000000000/",
 		"000000000000000000000000000000000000000000000000000000000000000:",
 		"000000000000000000000000000000000000000000000000000000000000000`",
+		"000000000000000000000000000000000000000000000000000000000000000A",
+		"000000000000000000000000000000000000000000000000000000000000000F",
 		"00000000000000000000000000000000000000000000000000000000000000",
 		"00000000000000000000000000000000000000000000000000000000000000000",
 		"ghcr.io/eshu-hq/x:latest",
@@ -206,16 +221,11 @@ func TestDigestPinnedBoundary(t *testing.T) {
 	}
 }
 
-// isPlaceholderImage reports whether image names the placeholder digest.
-func isPlaceholderImage(image string) bool {
-	return strings.HasSuffix(image, "@"+placeholderDigest)
-}
-
 // TestManifestMatchesContract proves the component manifest matches the
 // collector contract: the task-pinned id, the SDK protocol, digest-pinned
-// placeholder artifacts, and exactly the four emitted security_alert kinds
-// (repository, code scanning, secret scanning, scanning coverage) at 1.0.0
-// reported.
+// artifacts in this repository's GHCR image, exactly the four emitted
+// security_alert kinds (repository, code scanning, secret scanning, scanning
+// coverage) at 1.0.0 reported, and the registry-derived reducer phase.
 func TestManifestMatchesContract(t *testing.T) {
 	t.Parallel()
 
@@ -229,11 +239,14 @@ func TestManifestMatchesContract(t *testing.T) {
 	if manifest.id != ComponentID {
 		t.Fatalf("metadata.id = %q, want %q", manifest.id, ComponentID)
 	}
-	if manifest.id != "dev.eshu.collector.security_alerts" {
-		t.Fatalf("metadata.id = %q, want the task-pinned dev.eshu.collector.security_alerts", manifest.id)
+	if manifest.id != "dev.eshu.collector.security-alerts" {
+		t.Fatalf("metadata.id = %q, want the task-pinned dev.eshu.collector.security-alerts", manifest.id)
 	}
-	if manifest.version != "0.3.0" {
-		t.Fatalf("metadata.version = %q, want 0.3.0", manifest.version)
+	if ProducerID != ComponentID {
+		t.Fatalf("ProducerID = %q, want ComponentID %q", ProducerID, ComponentID)
+	}
+	if manifest.version != "0.3.1" {
+		t.Fatalf("metadata.version = %q, want 0.3.1", manifest.version)
 	}
 	// >=0.1.1 rejects v0.1.0 core, which would fail closed on
 	// the additive cursor object, and still admits "dev" and v0.1.1+.
@@ -266,15 +279,16 @@ func TestManifestMatchesContract(t *testing.T) {
 	}
 	for _, image := range manifest.artifactImages {
 		if !digestPinned(image) {
-			t.Fatalf("artifact image %q is not digest-pinned", image)
+			t.Fatalf("artifact image %q is not digest-pinned (want @sha256:<64 lowercase hex>)", image)
 		}
-		if strings.Contains(image, ":latest") {
-			t.Fatalf("artifact image %q uses a mutable tag", image)
+		if !strings.HasPrefix(image, artifactRepository+"@sha256:") {
+			t.Fatalf("artifact image %q is not the %s GHCR image", image, artifactRepository)
 		}
-		if !isPlaceholderImage(image) {
-			t.Fatalf("artifact image %q is not the placeholder digest: do not commit a real digest "+
-				"(the manifest is embedded in the image); stamp the deployed one with collector seed --image-ref", image)
-		}
+	}
+	// Every security_alert kind carries ReducerDomain
+	// security_alert_reconciliation in Eshu core's fact-kind registry.
+	if !reflect.DeepEqual(manifest.reducerPhases, []string{"security_alert_reconciliation"}) {
+		t.Fatalf("consumerContracts.reducer.phases = %v, want [security_alert_reconciliation]", manifest.reducerPhases)
 	}
 	wantKinds := map[string][]string{}
 	for _, kind := range FactKinds() {

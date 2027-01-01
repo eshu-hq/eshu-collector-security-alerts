@@ -1,10 +1,10 @@
 apiVersion: eshu.dev/v1alpha1
 kind: ComponentPackage
 metadata:
-  id: dev.eshu.collector.security_alerts
+  id: dev.eshu.collector.security-alerts
   name: Security alert collector
   publisher: eshu-hq
-  version: 0.3.0
+  version: 0.3.1
 spec:
   # >=0.1.1 rejects v0.1.0 core, which strict-decodes the
   # satellite result and would fail closed on the additive "cursor" object,
@@ -48,5 +48,9 @@ spec:
         - 1.0.0
       sourceConfidence:
         - reported
+  consumerContracts:
+    reducer:
+      phases:
+        - security_alert_reconciliation
   telemetry:
     metricsPrefix: eshu_dp_security_alert_

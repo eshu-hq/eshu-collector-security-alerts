@@ -84,7 +84,7 @@ cat <<'EOF' > request.json
 {
   "protocol_version": "collector-sdk/v1alpha1",
   "claim": {
-    "component_id": "dev.eshu.collector.security_alerts",
+    "component_id": "dev.eshu.collector.security-alerts",
     "instance_id": "security-alert-primary",
     "collector_kind": "security_alert",
     "source_system": "security_alert",

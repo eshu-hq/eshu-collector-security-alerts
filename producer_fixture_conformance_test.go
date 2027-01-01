@@ -33,6 +33,30 @@ const (
 	conformanceBearerToken  = "conformance-static-bearer-token"
 )
 
+// conformanceCoreFacts is the trusted authorization the host derives from live
+// producer grants: every declared security_alert kind, scoped to the
+// security_alert collector kind, feeding the registry-derived
+// security_alert_reconciliation reducer phase.
+func conformanceCoreFacts(manifest conformance.Manifest) *conformance.CoreFactContext {
+	facts := make([]conformance.CoreFactAuthorization, 0, len(manifest.Spec.EmittedFacts))
+	for _, family := range manifest.Spec.EmittedFacts {
+		facts = append(facts, conformance.CoreFactAuthorization{
+			Kind: family.Kind,
+			Emissions: []conformance.CoreFactEmission{{
+				CollectorKind:  CollectorKind,
+				SchemaVersions: slices.Clone(family.SchemaVersions),
+			}},
+			ReducerPhases:    []string{"security_alert_reconciliation"},
+			PayloadSchemaRef: family.PayloadSchemaRef,
+		})
+	}
+	return &conformance.CoreFactContext{
+		ComponentID:      manifest.Metadata.ID,
+		ComponentVersion: manifest.Metadata.Version,
+		Facts:            facts,
+	}
+}
+
 func conformanceFixedNow() time.Time {
 	return time.Date(2026, time.June, 1, 11, 0, 0, 0, time.UTC)
 }
@@ -223,6 +247,8 @@ func TestProducerFixtureConformance(t *testing.T) {
 			PayloadSchemas:          fixturepack.Schemas(),
 			Contract:                &contract,
 			Manifest:                &manifest,
+			CoreFacts:               conformanceCoreFacts(manifest),
+			ReservedFactKinds:       FactKinds(),
 			HostRewrites:            map[string]string{server.URL: "https://api.example.test"},
 			EnforcePlaceholderHosts: true,
 		},
